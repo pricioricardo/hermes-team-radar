@@ -1,0 +1,14 @@
+{
+  "name": "hermes-team-radar",
+  "label": "Team Radar",
+  "description": "Live team diagram: active agents, real vs. configured/fallback models, subagents, and recent tools.",
+  "icon": "Activity",
+  "version": "0.1.0",
+  "tab": {
+    "path": "/team-radar",
+    "position": "after:kanban"
+  },
+  "entry": "dist/index.js",
+  "css": "dist/style.css",
+  "api": "plugin_api.py"
+}
