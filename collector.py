@@ -24,9 +24,12 @@ _SESSION_RE = re.compile(r"^Session:\s+(\S+)", re.MULTILINE)
 
 def get_hermes_home() -> Path:
     env = os.environ.get("HERMES_HOME")
-    if env:
-        return Path(env).expanduser()
-    return Path.home() / ".hermes"
+    base = Path(env).expanduser() if env else Path.home() / ".hermes"
+    # When invoked from a secondary profile's plugin host, HERMES_HOME points to
+    # <root>/profiles/<name>. Kanban boards and sibling profiles live at <root>.
+    if not (base / "kanban").exists() and base.parent.name == "profiles" and (base.parent.parent / "kanban").exists():
+        return base.parent.parent
+    return base
 
 
 def _connect_ro(db_path: Path) -> Optional[sqlite3.Connection]:
@@ -41,16 +44,26 @@ def _connect_ro(db_path: Path) -> Optional[sqlite3.Connection]:
         return None
 
 
+def _read_current_board_slug(home: Path) -> Optional[str]:
+    current_path = home / "kanban" / "current"
+    if current_path.is_symlink():
+        try:
+            return current_path.resolve().name
+        except OSError:
+            return None
+    if current_path.is_file():
+        try:
+            text = current_path.read_text(encoding="utf-8").strip()
+            return text or None
+        except OSError:
+            return None
+    return None
+
+
 def list_boards(hermes_home: Optional[Path] = None) -> list[dict[str, Any]]:
     home = hermes_home or get_hermes_home()
     boards_dir = home / "kanban" / "boards"
-    current_link = home / "kanban" / "current"
-    current_slug: Optional[str] = None
-    if current_link.is_symlink():
-        try:
-            current_slug = current_link.resolve().name
-        except OSError:
-            current_slug = None
+    current_slug = _read_current_board_slug(home)
 
     results: list[dict[str, Any]] = []
     if boards_dir.is_dir():
@@ -74,21 +87,19 @@ def list_boards(hermes_home: Optional[Path] = None) -> list[dict[str, Any]]:
 
 def resolve_board_dir(board: Optional[str] = None, hermes_home: Optional[Path] = None) -> tuple[str, Optional[Path]]:
     home = hermes_home or get_hermes_home()
-    slug = board or os.environ.get("HERMES_KANBAN_BOARD")
-    if not slug:
-        current_link = home / "kanban" / "current"
-        if current_link.is_symlink():
-            try:
-                slug = current_link.resolve().name
-            except OSError:
-                slug = None
-    slug = slug or "default"
-    candidate = home / "kanban" / "boards" / slug
-    if (candidate / "kanban.db").is_file():
-        return slug, candidate
-    if slug == "default" and (home / "kanban" / "kanban.db").is_file():
-        return "default", home / "kanban"
-    return slug, None
+    slug = board or os.environ.get("HERMES_KANBAN_BOARD") or _read_current_board_slug(home)
+    if slug:
+        candidate = home / "kanban" / "boards" / slug
+        if (candidate / "kanban.db").is_file():
+            return slug, candidate
+        if slug == "default" and (home / "kanban" / "kanban.db").is_file():
+            return "default", home / "kanban"
+        return slug, None
+    boards = list_boards(home)
+    if boards:
+        first = boards[0]
+        return first["slug"], Path(first["db_path"]).parent
+    return "default", None
 
 
 def _read_profile_config(profile: str, hermes_home: Path) -> dict[str, Any]:
