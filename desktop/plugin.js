@@ -18,13 +18,27 @@ const ID = "hermes-team-radar";
 const ROUTE_PATH = "/team-radar";
 
 function fmtDuration(sec) {
-  if (sec == null) return "?";
+  if (sec == null || Number.isNaN(sec)) return "?";
   const s = Math.max(0, Math.floor(sec));
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s`;
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   return `${h}h${String(m).padStart(2, "0")}m`;
+}
+
+function fmtTokens(n) {
+  if (n == null || Number.isNaN(n)) return "0";
+  const v = Number(n);
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+  return String(Math.round(v));
+}
+
+function fmtCost(usd) {
+  if (usd == null || Number.isNaN(usd) || Number(usd) <= 0) return null;
+  const v = Number(usd);
+  return v < 0.01 ? `$${v.toFixed(4)}` : `$${v.toFixed(2)}`;
 }
 
 function fmtTs(ts) {
@@ -66,14 +80,209 @@ function modeBadgeStyle(mode) {
   return { background: "rgba(107,114,128,0.14)", color: "#9ca3af", border: "1px solid rgba(255,255,255,0.12)" };
 }
 
-function MemberCard({ m }) {
+function TelemetryPills({ src }) {
+  if (!src) return null;
+  const ctxTok = src.context_tokens;
+  const inTok = src.input_tokens || 0;
+  const outTok = src.output_tokens || 0;
+  const cacheTok = (src.cache_read_tokens || 0) + (src.cache_write_tokens || 0);
+  const reasonTok = src.reasoning_tokens || 0;
+  const apiCalls = src.api_call_count || 0;
+  const toolCalls = src.tool_call_count || 0;
+  const msgs = src.message_count || 0;
+  const cost = fmtCost(src.cost_usd);
+  const hasTokens = ctxTok != null || inTok > 0 || outTok > 0 || cacheTok > 0;
+  const hasCounts = apiCalls > 0 || toolCalls > 0 || msgs > 0;
+  if (!hasTokens && !hasCounts && !cost) return null;
+
+  return jsxs("div", {
+    className: "flex flex-wrap gap-1.5 text-[11px] font-mono",
+    children: [
+      ctxTok != null && jsx("span", {
+        className: "px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30",
+        title: `Contexto atual (prompt_tokens): ${ctxTok.toLocaleString()}`,
+        children: `ctx ${fmtTokens(ctxTok)}`,
+      }),
+      (inTok > 0 || outTok > 0) && jsx("span", {
+        className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-secondary,#d1d5db) border border-white/10",
+        title: `Input: ${inTok.toLocaleString()} | Output: ${outTok.toLocaleString()}`,
+        children: `in ${fmtTokens(inTok)} · out ${fmtTokens(outTok)}`,
+      }),
+      cacheTok > 0 && jsx("span", {
+        className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-tertiary,#9ca3af) border border-white/10",
+        title: `Cache read/write: ${cacheTok.toLocaleString()}`,
+        children: `cache ${fmtTokens(cacheTok)}`,
+      }),
+      reasonTok > 0 && jsx("span", {
+        className: "px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30",
+        title: `Reasoning tokens: ${reasonTok.toLocaleString()}`,
+        children: `think ${fmtTokens(reasonTok)}`,
+      }),
+      apiCalls > 0 && jsx("span", {
+        className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-tertiary,#9ca3af) border border-white/10",
+        children: `${apiCalls} API`,
+      }),
+      toolCalls > 0 && jsx("span", {
+        className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-tertiary,#9ca3af) border border-white/10",
+        children: `${toolCalls} tools`,
+      }),
+      msgs > 0 && jsx("span", {
+        className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-tertiary,#9ca3af) border border-white/10",
+        children: `${msgs} msgs`,
+      }),
+      cost && jsx("span", {
+        className: "px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30",
+        children: cost,
+      }),
+    ],
+  });
+}
+
+function ActiveFlowCard({ flow }) {
+  const mode = flow.model_status || "unknown";
+  const tools = flow.recent_tools || [];
+  const subagents = flow.subagents || [];
+  const expected = flow.model_override || flow.configured_model;
+  const actual = flow.actual_model;
+
+  return jsxs("div", {
+    className: "rounded-lg border p-3.5 flex flex-col gap-2.5 bg-emerald-500/[0.04]",
+    style: { borderColor: "rgba(16,185,129,0.38)" },
+    children: [
+      jsxs("div", {
+        className: "flex items-start justify-between gap-2",
+        children: [
+          jsxs("div", {
+            className: "min-w-0 flex-1",
+            children: [
+              jsxs("div", {
+                className: "flex items-center gap-2 flex-wrap",
+                children: [
+                  jsx("span", {
+                    style: {
+                      width: 8,
+                      height: 8,
+                      borderRadius: "9999px",
+                      background: "#10b981",
+                      boxShadow: "0 0 0 3px rgba(16,185,129,0.25)",
+                      flexShrink: 0,
+                    },
+                  }),
+                  jsx("code", { className: "text-[11px] px-1.5 py-0.5 rounded bg-white/10 font-semibold", children: `#${flow.task_id}` }),
+                  jsx("span", { className: "text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300", children: flow.profile }),
+                  flow.git_branch && jsx("code", { className: "text-[11px] text-(--ui-text-tertiary,#9ca3af)", children: flow.git_branch }),
+                ],
+              }),
+              jsx("div", {
+                className: "text-sm font-medium mt-1.5 leading-snug",
+                children: flow.task_title || flow.task_id,
+              }),
+            ],
+          }),
+          jsxs("div", {
+            className: "text-right shrink-0 text-[11px] font-mono flex flex-col items-end gap-0.5",
+            children: [
+              jsx("span", { className: "text-emerald-300 font-semibold", children: `⏱ ${fmtDuration(flow.elapsed_seconds)}` }),
+              flow.heartbeat_age_seconds != null && jsx("span", {
+                className: "text-(--ui-text-tertiary,#9ca3af)",
+                children: `hb ${fmtDuration(flow.heartbeat_age_seconds)} atrás`,
+              }),
+              flow.worker_pid && jsx("span", {
+                className: flow.pid_alive === false ? "text-red-400" : "text-(--ui-text-tertiary,#9ca3af)",
+                children: `pid ${flow.worker_pid}${flow.pid_alive === false ? " (morto)" : ""}`,
+              }),
+            ],
+          }),
+        ],
+      }),
+
+      flow.last_activity && jsxs("div", {
+        className: "text-xs rounded bg-black/25 border border-white/10 px-2.5 py-1.5 flex items-center gap-2",
+        children: [
+          jsx("span", { className: "text-[10px] uppercase tracking-wider text-emerald-400 shrink-0", children: "Agora" }),
+          jsx("span", { className: "truncate text-(--ui-text-secondary,#e5e7eb)", children: flow.last_activity }),
+        ],
+      }),
+
+      jsxs("div", {
+        className: "text-xs flex flex-wrap items-center gap-1.5",
+        children: [
+          jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af)", children: "Modelo:" }),
+          jsx("code", { className: "text-[11px] px-1.5 py-0.5 rounded bg-white/5", children: expected || "?" }),
+          actual && actual !== expected && jsxs("span", {
+            className: "flex items-center gap-1.5",
+            children: [
+              jsx("span", { children: "→" }),
+              jsx("code", { className: "text-[11px] px-1.5 py-0.5 rounded bg-white/10 font-semibold", children: actual }),
+            ],
+          }),
+          jsx("span", {
+            className: "text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-full",
+            style: modeBadgeStyle(mode),
+            children: mode,
+          }),
+        ],
+      }),
+
+      jsx(TelemetryPills, { src: flow }),
+
+      subagents.length > 0 && jsxs("div", {
+        className: "border-t border-white/10 pt-2",
+        children: [
+          jsx("div", {
+            className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) mb-1",
+            children: `Subagentes (${subagents.length})`,
+          }),
+          subagents.map((s, idx) =>
+            jsxs("div", {
+              className: "text-xs flex items-center justify-between gap-2 py-0.5",
+              children: [
+                jsx("span", { className: "truncate", children: s.last_activity || s.session_id }),
+                jsx("span", {
+                  className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) shrink-0 font-mono",
+                  children: `${s.model || "?"} · ${s.active ? "ativo" : "fim"} · ${s.tool_call_count || 0} tools`,
+                }),
+              ],
+            }, s.session_id || idx)
+          ),
+        ],
+      }),
+
+      tools.length > 0 && jsxs("div", {
+        className: "border-t border-white/10 pt-2 flex flex-wrap items-center gap-1.5",
+        children: [
+          jsx("span", { className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) mr-1", children: "Tools:" }),
+          tools.slice(0, 5).map((t, idx) =>
+            jsxs("span", {
+              className: "text-[11px] font-mono px-1.5 py-0.5 rounded bg-black/25 border border-white/10",
+              children: [
+                jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) mr-1", children: fmtTs(t.timestamp || t.ts) }),
+                jsx("span", { className: "font-semibold", children: t.name }),
+              ],
+            }, idx)
+          ),
+        ],
+      }),
+    ],
+  });
+}
+
+function MemberCard({ m, flowsByProfile }) {
   const colors = stateColors(m.state);
-  const active = m.active_session;
-  const model = active && active.model ? active.model : null;
-  const mode = (active && active.model_mode) || "unknown";
-  const tools = (active && active.recent_tools) || [];
-  const subagents = m.subagents || [];
-  const task = m.task;
+  const session = m.latest_session || {};
+  const memberFlows = (m.active_flows && m.active_flows.length > 0)
+    ? m.active_flows
+    : (flowsByProfile[m.profile] || []);
+  const actualModel = session.actual_model || (memberFlows[0] && memberFlows[0].actual_model) || null;
+  const mode = memberFlows[0]
+    ? memberFlows[0].model_status
+    : (actualModel && m.configured_model
+      ? (actualModel === m.configured_model ? "primary" : "fallback")
+      : null);
+  const tools = session.recent_tools || [];
+  const subagents = session.subagents || [];
+  const blocked = m.blocked_tasks || [];
+  const mc = m.counts || {};
 
   return jsxs("div", {
     className: "rounded-lg border p-3 flex flex-col gap-2 bg-(--ui-bg-elevated,rgba(255,255,255,0.03))",
@@ -95,11 +304,7 @@ function MemberCard({ m }) {
                   boxShadow: m.state === "working" ? "0 0 0 3px rgba(16,185,129,0.22)" : "none",
                 },
               }),
-              jsx("span", { className: "font-semibold text-sm truncate", children: m.profile }),
-              m.role && jsx("span", {
-                className: "text-xs text-(--ui-text-tertiary,#9ca3af) truncate",
-                children: m.role,
-              }),
+              jsx("span", { className: "font-semibold text-sm truncate", title: m.profile, children: m.profile }),
             ],
           }),
           jsx("span", {
@@ -110,47 +315,113 @@ function MemberCard({ m }) {
         ],
       }),
 
-      task && jsxs("div", {
-        className: "text-xs rounded border border-white/10 px-2.5 py-1.5 bg-black/15",
+      jsxs("div", {
+        className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) flex flex-wrap gap-2",
         children: [
-          jsxs("div", {
-            className: "flex items-center gap-1.5 font-medium",
-            children: [
-              jsx("code", { className: "text-[11px] opacity-80", children: `#${task.id}` }),
-              jsx("span", { className: "truncate", children: task.title }),
-            ],
-          }),
-          jsxs("div", {
-            className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) mt-0.5 flex flex-wrap gap-2",
-            children: [
-              jsx("span", { children: `status: ${task.status}` }),
-              task.worker_pid && jsx("span", { children: `pid: ${task.worker_pid}` }),
-              task.age_seconds != null && jsx("span", { children: `up: ${fmtDuration(task.age_seconds)}` }),
-            ],
-          }),
-          task.block_reason && jsx("div", {
-            className: "text-[11px] text-amber-400 mt-1",
-            children: `Blocked: ${task.block_reason}`,
-          }),
+          jsx("span", { children: `Exec: ${mc.running || 0}` }),
+          jsx("span", { children: `Bloq: ${mc.blocked || 0}` }),
+          jsx("span", { children: `Prontas: ${mc.ready || 0}` }),
+          jsx("span", { children: `Todo: ${mc.todo || 0}` }),
         ],
       }),
 
       jsxs("div", {
         className: "text-xs flex flex-wrap items-center gap-1.5",
         children: [
-          jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af)", children: "Model:" }),
+          jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af)", children: "Modelo:" }),
           jsx("code", { className: "text-[11px] px-1.5 py-0.5 rounded bg-white/5", children: m.configured_model || "?" }),
-          model && model !== m.configured_model && jsxs("span", {
+          actualModel && actualModel !== m.configured_model && jsxs("span", {
             className: "flex items-center gap-1.5",
             children: [
               jsx("span", { children: "→" }),
-              jsx("code", { className: "text-[11px] px-1.5 py-0.5 rounded bg-white/10 font-semibold", children: model }),
+              jsx("code", { className: "text-[11px] px-1.5 py-0.5 rounded bg-white/10 font-semibold", children: actualModel }),
             ],
           }),
-          active && jsx("span", {
+          mode && jsx("span", {
             className: "text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-full",
             style: modeBadgeStyle(mode),
             children: mode,
+          }),
+        ],
+      }),
+
+      memberFlows.length > 0 && jsxs("div", {
+        className: "flex flex-col gap-1.5",
+        children: memberFlows.map((f) =>
+          jsxs("div", {
+            className: "text-xs rounded border border-emerald-500/25 px-2.5 py-1.5 bg-emerald-500/[0.06]",
+            children: [
+              jsxs("div", {
+                className: "flex items-center gap-1.5 font-medium",
+                children: [
+                  jsx("code", { className: "text-[11px] opacity-80 shrink-0", children: `#${f.task_id}` }),
+                  jsx("span", { className: "truncate", title: f.task_title, children: f.task_title }),
+                ],
+              }),
+              jsxs("div", {
+                className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) mt-0.5 flex flex-wrap gap-2 font-mono",
+                children: [
+                  f.elapsed_seconds != null && jsx("span", { children: `⏱ ${fmtDuration(f.elapsed_seconds)}` }),
+                  f.context_tokens != null && jsx("span", { className: "text-sky-300", children: `ctx ${fmtTokens(f.context_tokens)}` }),
+                  f.tool_call_count > 0 && jsx("span", { children: `${f.tool_call_count} tools` }),
+                  f.heartbeat_age_seconds != null && jsx("span", { children: `hb ${fmtDuration(f.heartbeat_age_seconds)}` }),
+                ],
+              }),
+            ],
+          }, f.task_id)
+        ),
+      }),
+
+      blocked.length > 0 && jsxs("div", {
+        className: "flex flex-col gap-1",
+        children: [
+          jsx("div", {
+            className: "text-[10px] uppercase tracking-wider text-amber-400",
+            children: `Bloqueadas (${blocked.length})`,
+          }),
+          blocked.slice(0, 3).map((bt) =>
+            jsxs("div", {
+              className: "text-xs rounded border border-amber-500/25 px-2 py-1 bg-amber-500/[0.05]",
+              children: [
+                jsxs("div", {
+                  className: "flex items-center gap-1.5",
+                  children: [
+                    jsx("code", { className: "text-[11px] text-amber-300 shrink-0", children: `#${bt.id}` }),
+                    jsx("span", { className: "truncate", title: bt.title, children: bt.title }),
+                  ],
+                }),
+                (bt.block_kind || bt.last_failure_error) && jsx("div", {
+                  className: "text-[11px] text-amber-300/80 truncate mt-0.5",
+                  children: bt.block_kind ? `${bt.block_kind}${bt.last_failure_error ? ` · ${bt.last_failure_error}` : ""}` : bt.last_failure_error,
+                }),
+              ],
+            }, bt.id)
+          ),
+        ],
+      }),
+
+      session.session_id && jsxs("div", {
+        className: "border-t border-white/10 pt-2 flex flex-col gap-1.5",
+        children: [
+          jsxs("div", {
+            className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) flex justify-between",
+            children: [
+              jsx("span", { children: session.ended_at ? "Última sessão" : "Sessão ativa" }),
+              session.last_activity_at && jsx("span", { className: "font-mono", children: fmtTs(session.last_activity_at) }),
+            ],
+          }),
+          jsx(TelemetryPills, { src: session }),
+          tools.length > 0 && jsx("div", {
+            className: "flex flex-wrap gap-1",
+            children: tools.slice(0, 4).map((t, idx) =>
+              jsxs("span", {
+                className: "text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/20 text-(--ui-text-secondary,#d1d5db)",
+                children: [
+                  jsx("span", { className: "opacity-60 mr-1", children: fmtTs(t.timestamp || t.ts) }),
+                  t.name,
+                ],
+              }, idx)
+            ),
           }),
         ],
       }),
@@ -160,45 +431,27 @@ function MemberCard({ m }) {
         children: [
           jsx("div", {
             className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) mb-1",
-            children: `Subagents (${subagents.length})`,
+            children: `Subagentes (${subagents.length})`,
           }),
           subagents.map((s, idx) =>
             jsxs("div", {
               className: "text-xs flex items-center justify-between gap-2 py-0.5",
               children: [
-                jsx("span", { className: "truncate", children: s.goal || s.id }),
+                jsx("span", { className: "truncate", children: s.last_activity || s.session_id }),
                 jsx("span", {
-                  className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) shrink-0",
-                  children: `${s.model || "?"} · ${s.status || "active"}`,
+                  className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) shrink-0 font-mono",
+                  children: `${s.model || "?"} · ${s.active ? "ativo" : "fim"}`,
                 }),
               ],
-            }, s.id || idx)
-          ),
-        ],
-      }),
-
-      tools.length > 0 && jsxs("div", {
-        className: "border-t border-white/10 pt-2",
-        children: [
-          jsx("div", {
-            className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) mb-1",
-            children: "Recent tools",
-          }),
-          tools.slice(-4).reverse().map((t, idx) =>
-            jsxs("div", {
-              className: "text-[11px] font-mono flex items-center gap-1.5 py-0.5 truncate",
-              children: [
-                jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af)", children: fmtTs(t.ts) }),
-                jsx("span", { className: "font-semibold", children: t.name }),
-                t.status && jsx("span", { className: "opacity-70", children: `(${t.status})` }),
-              ],
-            }, idx)
+            }, s.session_id || idx)
           ),
         ],
       }),
     ],
   });
 }
+
+const STATE_ORDER = { working: 0, blocked: 1, ready: 2, idle: 3 };
 
 function TeamRadarPage({ ctx }) {
   const [boards, setBoards] = useState([]);
@@ -243,12 +496,20 @@ function TeamRadarPage({ ctx }) {
     };
   }, [ctx, fetchData]);
 
-  const counts = (data && data.counts) || {};
-  const members = (data && data.members) || [];
-  const switches = (data && data.model_switches) || [];
+  const summary = (data && data.summary) || {};
+  const taskCounts = summary.counts || {};
+  const activeFlows = (data && data.active_flows) || [];
+  const rawMembers = (data && data.members) || [];
+  const members = [...rawMembers].sort((a, b) => (STATE_ORDER[a.state] ?? 9) - (STATE_ORDER[b.state] ?? 9));
+  const alerts = (data && data.fallback_alerts) || [];
+  const flowsByProfile = {};
+  for (const f of activeFlows) {
+    if (!flowsByProfile[f.profile]) flowsByProfile[f.profile] = [];
+    flowsByProfile[f.profile].push(f);
+  }
 
   return jsxs("div", {
-    className: "h-full overflow-y-auto p-5 max-w-6xl mx-auto flex flex-col gap-4",
+    className: "h-full overflow-y-auto p-5 max-w-6xl mx-auto flex flex-col gap-5",
     children: [
       jsxs("div", {
         className: "flex flex-wrap items-center justify-between gap-3",
@@ -259,8 +520,8 @@ function TeamRadarPage({ ctx }) {
               jsx("div", {
                 className: "text-xs text-(--ui-text-tertiary,#9ca3af)",
                 children: data && data.board
-                  ? `Board: ${data.board} · ${data.generated_at ? fmtTs(data.generated_at) : "live"} (3s poll)`
-                  : "Live read-only view of Kanban agents, models, subagents & tools",
+                  ? `Board: ${data.board} · ${data.collected_at ? fmtTs(data.collected_at) : "live"} (poll 3s)`
+                  : "Visão ao vivo de agentes, tarefas, tempo, tokens, contexto e ferramentas",
               }),
             ],
           }),
@@ -283,7 +544,7 @@ function TeamRadarPage({ ctx }) {
                 type: "button",
                 onClick: () => fetchData(),
                 className: "text-xs rounded border border-white/15 px-2.5 py-1.5 hover:bg-white/5 cursor-pointer",
-                children: "Refresh",
+                children: "Atualizar",
               }),
             ],
           }),
@@ -293,13 +554,14 @@ function TeamRadarPage({ ctx }) {
       jsxs("div", {
         className: "flex flex-wrap gap-2 text-xs",
         children: [
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300", children: `Working: ${counts.working || 0}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-amber-500/30 bg-amber-500/10 text-amber-300", children: `Blocked: ${counts.blocked || 0}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300", children: `Ready: ${counts.ready || 0}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `Idle: ${counts.idle || 0}` }),
-          (counts.fallback || 0) > 0 && jsx("span", {
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-medium", children: `Em execução: ${taskCounts.running ?? activeFlows.length}` }),
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-amber-500/30 bg-amber-500/10 text-amber-300", children: `Bloqueadas: ${taskCounts.blocked || 0}` }),
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300", children: `Prontas: ${taskCounts.ready || 0}` }),
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `Todo: ${taskCounts.todo || 0}` }),
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `Concluídas: ${taskCounts.done || 0}` }),
+          (summary.fallback_count || alerts.length) > 0 && jsx("span", {
             className: "px-2.5 py-1 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold",
-            children: `Fallback active: ${counts.fallback}`,
+            children: `Fallbacks (24h): ${summary.fallback_count || alerts.length}`,
           }),
         ],
       }),
@@ -311,33 +573,58 @@ function TeamRadarPage({ ctx }) {
 
       loading && !data && jsx("div", {
         className: "text-xs text-(--ui-text-tertiary,#9ca3af) py-8 text-center",
-        children: "Loading Team Radar…",
+        children: "Carregando Team Radar…",
       }),
 
       data && !data.ok && jsx("div", {
         className: "text-xs rounded border border-amber-500/40 bg-amber-500/10 text-amber-200 px-3 py-2",
-        children: data.error || "No Kanban board data found.",
+        children: data.error || "Nenhum dado de board Kanban encontrado.",
       }),
 
-      members.length > 0 && jsx("div", {
-        className: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3",
-        children: members.map((m) => jsx(MemberCard, { m }, m.profile)),
+      activeFlows.length > 0 && jsxs("section", {
+        className: "flex flex-col gap-2.5",
+        children: [
+          jsx("h2", {
+            className: "text-xs font-semibold uppercase tracking-wider text-emerald-400",
+            children: `Tarefas em execução (${activeFlows.length})`,
+          }),
+          jsx("div", {
+            className: "grid grid-cols-1 lg:grid-cols-2 gap-3",
+            children: activeFlows.map((f) => jsx(ActiveFlowCard, { flow: f }, `${f.profile}-${f.task_id}`)),
+          }),
+        ],
       }),
 
-      switches.length > 0 && jsxs("div", {
+      members.length > 0 && jsxs("section", {
+        className: "flex flex-col gap-2.5",
+        children: [
+          jsx("h2", {
+            className: "text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af)",
+            children: `Agentes (${members.length})`,
+          }),
+          jsx("div", {
+            className: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3",
+            children: members.map((m) => jsx(MemberCard, { m, flowsByProfile }, m.profile)),
+          }),
+        ],
+      }),
+
+      alerts.length > 0 && jsxs("section", {
         className: "rounded-lg border border-white/10 p-3 bg-white/[0.02]",
         children: [
           jsx("div", {
             className: "text-xs font-semibold mb-2",
-            children: "Recent model switches / fallbacks",
+            children: "Alertas de fallback / troca de modelo (24h)",
           }),
-          switches.slice(-8).reverse().map((sw, idx) =>
+          alerts.slice(0, 10).map((sw, idx) =>
             jsxs("div", {
               className: "text-xs flex flex-wrap items-center gap-2 py-1 border-t border-white/5 first:border-t-0",
               children: [
-                jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) font-mono", children: fmtTs(sw.ts) }),
+                jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) font-mono", children: fmtTs(sw.when) }),
+                sw.live && jsx("span", { className: "text-[10px] font-semibold px-1.5 py-0.5 rounded bg-red-500/20 text-red-300", children: "LIVE" }),
                 jsx("strong", { children: sw.profile }),
-                jsx("span", { children: `${sw.configured} → ${sw.actual}` }),
+                sw.task_id && jsx("code", { className: "text-[11px] opacity-75", children: `#${sw.task_id}` }),
+                jsx("span", { children: `${sw.expected_model || "?"} → ${sw.actual_model || "?"}` }),
               ],
             }, idx)
           ),
@@ -348,13 +635,13 @@ function TeamRadarPage({ ctx }) {
 }
 
 function RadarStatusChip({ ctx }) {
-  const [summary, setSummary] = useState(null);
+  const [data, setData] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
     const poll = () => {
       ctx.rest("/live")
-        .then((res) => { if (!cancelled && res && res.ok) setSummary(res); })
+        .then((res) => { if (!cancelled && res && res.ok) setData(res); })
         .catch(() => {});
     };
     poll();
@@ -362,17 +649,17 @@ function RadarStatusChip({ ctx }) {
     return () => { cancelled = true; clearInterval(t); };
   }, [ctx]);
 
-  const counts = (summary && summary.counts) || {};
-  const working = counts.working || 0;
-  const fallback = counts.fallback || 0;
-  const label = summary
-    ? `Radar ${working}/${(summary.members || []).length}${fallback ? ` !${fallback}` : ""}`
+  const summary = (data && data.summary) || {};
+  const running = summary.counts ? (summary.counts.running || 0) : (summary.active_workers || 0);
+  const fallback = summary.fallback_count || 0;
+  const label = data
+    ? `Radar ${running} exec${fallback ? ` !${fallback}` : ""}`
     : "Radar";
 
   return jsx("button", {
     type: "button",
     onClick: () => host.navigate(ROUTE_PATH),
-    title: "Open Team Radar",
+    title: "Abrir Team Radar",
     className: "px-1.5 text-[0.6875rem] text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) cursor-pointer",
     children: label,
   });

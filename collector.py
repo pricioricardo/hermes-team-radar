@@ -179,15 +179,52 @@ def _parse_tool_names(raw_tool_calls: Optional[str]) -> list[str]:
     return names
 
 
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    try:
+        return {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
+def _extract_context_tokens(model_config_raw: Any) -> Optional[int]:
+    if not model_config_raw or not isinstance(model_config_raw, str):
+        return None
+    try:
+        cfg = json.loads(model_config_raw)
+    except Exception:
+        return None
+    if not isinstance(cfg, dict):
+        return None
+    anchor = cfg.get("_usage_anchor")
+    if isinstance(anchor, dict) and anchor.get("prompt_tokens") is not None:
+        try:
+            return int(anchor["prompt_tokens"])
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
 def _inspect_session(state_conn: sqlite3.Connection, session_id: str) -> dict[str, Any]:
+    cols = _table_columns(state_conn, "sessions")
+    base_cols = [
+        "id", "source", "model", "billing_provider", "started_at", "ended_at",
+        "last_activity_at", "last_activity_description", "tool_call_count", "message_count",
+    ]
+    opt_cols = [
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+        "reasoning_tokens", "estimated_cost_usd", "actual_cost_usd",
+        "api_call_count", "model_config", "git_branch", "cwd",
+    ]
+    select_cols = [c for c in base_cols + opt_cols if c in cols]
+    if not select_cols:
+        return {}
     row = state_conn.execute(
-        "SELECT id, source, model, billing_provider, started_at, ended_at, "
-        "last_activity_at, last_activity_description, tool_call_count, message_count "
-        "FROM sessions WHERE id = ?",
+        f"SELECT {', '.join(select_cols)} FROM sessions WHERE id = ?",
         (session_id,),
     ).fetchone()
     if not row:
         return {}
+    r = dict(row)
     msgs = state_conn.execute(
         "SELECT role, tool_name, tool_calls, timestamp FROM messages "
         "WHERE session_id = ? AND (role = 'tool' OR tool_calls IS NOT NULL) "
@@ -220,34 +257,63 @@ def _inspect_session(state_conn: sqlite3.Connection, session_id: str) -> dict[st
             "last_activity": s["last_activity_description"],
         })
 
+    in_tok = int(r.get("input_tokens") or 0)
+    out_tok = int(r.get("output_tokens") or 0)
+    cache_read = int(r.get("cache_read_tokens") or 0)
+    cache_write = int(r.get("cache_write_tokens") or 0)
+    reasoning_tok = int(r.get("reasoning_tokens") or 0)
+    cost = r.get("actual_cost_usd")
+    if cost is None:
+        cost = r.get("estimated_cost_usd")
+
     return {
-        "session_id": row["id"],
-        "source": row["source"],
-        "actual_model": row["model"],
-        "actual_provider": row["billing_provider"],
-        "started_at": row["started_at"],
-        "ended_at": row["ended_at"],
-        "last_activity_at": row["last_activity_at"],
-        "last_activity": row["last_activity_description"],
-        "tool_call_count": row["tool_call_count"] or 0,
-        "message_count": row["message_count"] or 0,
+        "session_id": r.get("id"),
+        "source": r.get("source"),
+        "actual_model": r.get("model"),
+        "actual_provider": r.get("billing_provider"),
+        "started_at": r.get("started_at"),
+        "ended_at": r.get("ended_at"),
+        "last_activity_at": r.get("last_activity_at"),
+        "last_activity": r.get("last_activity_description"),
+        "tool_call_count": int(r.get("tool_call_count") or 0),
+        "message_count": int(r.get("message_count") or 0),
+        "api_call_count": int(r.get("api_call_count") or 0),
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
+        "reasoning_tokens": reasoning_tok,
+        "total_tokens": in_tok + out_tok + cache_read + cache_write,
+        "context_tokens": _extract_context_tokens(r.get("model_config")),
+        "cost_usd": float(cost) if cost is not None else None,
+        "git_branch": r.get("git_branch"),
+        "cwd": r.get("cwd"),
         "recent_tools": recent_tools[:6],
         "subagents": subagents,
     }
 
 
-def _find_recent_kanban_session(state_conn: sqlite3.Connection, started_at: Optional[float] = None) -> Optional[str]:
+def _find_recent_kanban_session(
+    state_conn: sqlite3.Connection,
+    started_at: Optional[float] = None,
+    exclude_ids: Optional[set[str]] = None,
+) -> Optional[str]:
+    excluded = exclude_ids or set()
     if started_at is not None:
-        row = state_conn.execute(
+        rows = state_conn.execute(
             "SELECT id FROM sessions WHERE source = 'kanban' "
-            "ORDER BY ABS(started_at - ?) ASC LIMIT 1",
+            "ORDER BY ABS(started_at - ?) ASC LIMIT 10",
             (float(started_at),),
-        ).fetchone()
+        ).fetchall()
     else:
-        row = state_conn.execute(
-            "SELECT id FROM sessions WHERE source = 'kanban' ORDER BY started_at DESC LIMIT 1"
-        ).fetchone()
-    return str(row["id"]) if row else None
+        rows = state_conn.execute(
+            "SELECT id FROM sessions WHERE source = 'kanban' ORDER BY started_at DESC LIMIT 10"
+        ).fetchall()
+    for row in rows:
+        sid = str(row["id"])
+        if sid not in excluded:
+            return sid
+    return str(rows[0]["id"]) if rows else None
 
 
 def _classify_model_status(configured: Optional[str], override: Optional[str], actual: Optional[str]) -> str:
@@ -343,54 +409,74 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
             todo_tasks = [t for t in member_tasks if t["status"] == "todo"]
 
             latest_session: dict[str, Any] = {}
+            member_flows: list[dict[str, Any]] = []
             if running_tasks:
-                rt = running_tasks[0]
-                sid = _session_id_from_log(board_dir, rt["id"])
-                if sconn is not None:
-                    if not sid:
-                        sid = _find_recent_kanban_session(sconn, rt.get("started_at"))
-                    if sid:
-                        latest_session = _inspect_session(sconn, sid)
-                model_status = _classify_model_status(
-                    cfg["configured_model"],
-                    rt.get("model_override"),
-                    latest_session.get("actual_model"),
-                )
-                pid_alive = _pid_alive(rt.get("worker_pid"))
-                hb_age = (
-                    round(now - float(rt["last_heartbeat_at"]), 1)
-                    if rt.get("last_heartbeat_at") else None
-                )
-                flow = {
-                    "profile": profile,
-                    "task_id": rt["id"],
-                    "task_title": rt["title"],
-                    "worker_pid": rt.get("worker_pid"),
-                    "pid_alive": pid_alive,
-                    "started_at": rt.get("started_at"),
-                    "elapsed_seconds": round(now - float(rt["started_at"]), 1) if rt.get("started_at") else None,
-                    "heartbeat_age_seconds": hb_age,
-                    "configured_model": cfg["configured_model"],
-                    "configured_provider": cfg["configured_provider"],
-                    "model_override": rt.get("model_override"),
-                    "actual_model": latest_session.get("actual_model"),
-                    "actual_provider": latest_session.get("actual_provider"),
-                    "model_status": model_status,
-                    "tool_call_count": latest_session.get("tool_call_count", 0),
-                    "recent_tools": latest_session.get("recent_tools", []),
-                    "subagents": latest_session.get("subagents", []),
-                    "session_id": latest_session.get("session_id"),
-                }
-                active_flows.append(flow)
-                if model_status == "fallback":
-                    fallback_alerts.append({
+                used_sids: set[str] = set()
+                for rt in running_tasks:
+                    sess: dict[str, Any] = {}
+                    sid = _session_id_from_log(board_dir, rt["id"])
+                    if sconn is not None:
+                        if not sid:
+                            sid = _find_recent_kanban_session(sconn, rt.get("started_at"), exclude_ids=used_sids)
+                        if sid:
+                            used_sids.add(sid)
+                            sess = _inspect_session(sconn, sid)
+                    if not latest_session and sess:
+                        latest_session = sess
+                    model_status = _classify_model_status(
+                        cfg["configured_model"],
+                        rt.get("model_override"),
+                        sess.get("actual_model"),
+                    )
+                    pid_alive = _pid_alive(rt.get("worker_pid"))
+                    hb_age = (
+                        round(now - float(rt["last_heartbeat_at"]), 1)
+                        if rt.get("last_heartbeat_at") else None
+                    )
+                    flow = {
                         "profile": profile,
                         "task_id": rt["id"],
-                        "expected_model": rt.get("model_override") or cfg["configured_model"],
-                        "actual_model": latest_session.get("actual_model"),
-                        "when": latest_session.get("started_at"),
-                        "live": True,
-                    })
+                        "task_title": rt["title"],
+                        "worker_pid": rt.get("worker_pid"),
+                        "pid_alive": pid_alive,
+                        "started_at": rt.get("started_at"),
+                        "elapsed_seconds": round(now - float(rt["started_at"]), 1) if rt.get("started_at") else None,
+                        "heartbeat_age_seconds": hb_age,
+                        "configured_model": cfg["configured_model"],
+                        "configured_provider": cfg["configured_provider"],
+                        "model_override": rt.get("model_override"),
+                        "actual_model": sess.get("actual_model"),
+                        "actual_provider": sess.get("actual_provider"),
+                        "model_status": model_status,
+                        "tool_call_count": sess.get("tool_call_count", 0),
+                        "message_count": sess.get("message_count", 0),
+                        "api_call_count": sess.get("api_call_count", 0),
+                        "input_tokens": sess.get("input_tokens", 0),
+                        "output_tokens": sess.get("output_tokens", 0),
+                        "cache_read_tokens": sess.get("cache_read_tokens", 0),
+                        "cache_write_tokens": sess.get("cache_write_tokens", 0),
+                        "reasoning_tokens": sess.get("reasoning_tokens", 0),
+                        "total_tokens": sess.get("total_tokens", 0),
+                        "context_tokens": sess.get("context_tokens"),
+                        "cost_usd": sess.get("cost_usd"),
+                        "last_activity": sess.get("last_activity"),
+                        "last_activity_at": sess.get("last_activity_at"),
+                        "git_branch": sess.get("git_branch"),
+                        "recent_tools": sess.get("recent_tools", []),
+                        "subagents": sess.get("subagents", []),
+                        "session_id": sess.get("session_id"),
+                    }
+                    active_flows.append(flow)
+                    member_flows.append(flow)
+                    if model_status == "fallback":
+                        fallback_alerts.append({
+                            "profile": profile,
+                            "task_id": rt["id"],
+                            "expected_model": rt.get("model_override") or cfg["configured_model"],
+                            "actual_model": sess.get("actual_model"),
+                            "when": sess.get("started_at"),
+                            "live": True,
+                        })
             elif sconn is not None:
                 sid = _find_recent_kanban_session(sconn)
                 if sid:
@@ -434,9 +520,18 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                     "blocked": len(blocked_tasks),
                 },
                 "active_task": running_tasks[0] if running_tasks else None,
-                "blocked_tasks": blocked_tasks[:3],
+                "running_tasks": running_tasks,
+                "active_flows": member_flows,
+                "blocked_tasks": blocked_tasks[:5],
                 "latest_session": latest_session,
             })
+
+        member_counts = {
+            "working": sum(1 for m in members if m["state"] == "working"),
+            "blocked": sum(1 for m in members if m["state"] == "blocked"),
+            "ready": sum(1 for m in members if m["state"] == "ready"),
+            "idle": sum(1 for m in members if m["state"] == "idle"),
+        }
 
         return {
             "ok": True,
@@ -446,6 +541,7 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
             "summary": {
                 "total_open": sum(v for k, v in counts.items() if k != "done"),
                 "counts": counts,
+                "member_counts": member_counts,
                 "active_workers": len(active_flows),
                 "fallback_count": len(fallback_alerts),
             },
