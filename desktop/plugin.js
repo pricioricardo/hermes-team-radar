@@ -41,6 +41,7 @@ function writeStoredDockMode(ctx, mode) {
 }
 
 const dockModeAtom = atom("auto");
+const paneVisibleAtom = atom(false);
 const showIdleAtom = atom(false);
 const selectedBoardAtom = atom("");
 const liveDataAtom = atom(null);
@@ -118,6 +119,7 @@ function clearDockedPane() {
     try { _paneDisposer(); } catch { /* noop */ }
     _paneDisposer = null;
   }
+  paneVisibleAtom.set(false);
 }
 
 function syncDockedPane() {
@@ -136,11 +138,15 @@ function syncDockedPane() {
         },
         render: () => jsx(RadarDockedPane, { ctx: _ctx }),
       });
+      paneVisibleAtom.set(true);
     } catch {
       _paneDisposer = null;
+      paneVisibleAtom.set(false);
     }
   } else if (!want && _paneDisposer) {
     clearDockedPane();
+  } else {
+    paneVisibleAtom.set(Boolean(_paneDisposer));
   }
 }
 
@@ -149,6 +155,14 @@ function setDockMode(mode) {
   dockModeAtom.set(mode);
   writeStoredDockMode(_ctx, mode);
   syncDockedPane();
+}
+
+function toggleDockedPane() {
+  if (paneVisibleAtom.get()) {
+    setDockMode("hidden");
+  } else {
+    setDockMode(hasActiveKanbanWork(liveDataAtom.get()) ? "auto" : "always");
+  }
 }
 
 function cycleDockMode() {
@@ -1070,8 +1084,15 @@ function RadarDockedPane() {
                 type: "button",
                 onClick: () => host.navigate(ROUTE_PATH),
                 title: "Abrir página completa do Team Radar",
-                className: "text-[11px] px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/10 cursor-pointer",
+                className: "text-[11px] px-1.5 py-0.5 rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.15)) hover:bg-white/10 cursor-pointer",
                 children: "↗",
+              }),
+              jsx("button", {
+                type: "button",
+                onClick: () => setDockMode("hidden"),
+                title: "Ocultar painel Team Radar",
+                className: "text-[11px] px-1.5 py-0.5 rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.15)) hover:bg-white/10 cursor-pointer",
+                children: "×",
               }),
             ],
           }),
@@ -1238,8 +1259,34 @@ function RadarDockedPane() {
   });
 }
 
+function RadarTitlebarToggle() {
+  const visible = useValue(paneVisibleAtom);
+  const data = useValue(liveDataAtom);
+  const summary = (data && data.summary) || {};
+  const running = summary.counts ? (summary.counts.running || 0) : (summary.active_workers || 0);
+  const blocked = summary.counts ? (summary.counts.blocked || 0) : 0;
+  const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : null;
+
+  return jsxs("button", {
+    type: "button",
+    onClick: () => toggleDockedPane(),
+    title: visible
+      ? "Ocultar painel Team Radar"
+      : "Mostrar painel Team Radar",
+    "aria-pressed": visible,
+    className: `inline-flex items-center gap-1 h-6 px-1.5 rounded text-[11px] cursor-pointer transition-colors ${visible ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/35" : "text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) hover:bg-white/10 border border-transparent"}`,
+    children: [
+      dotColor && jsx("span", {
+        style: { width: 6, height: 6, borderRadius: "9999px", background: dotColor, display: "inline-block" },
+      }),
+      jsx("span", { children: "◫ Radar" }),
+    ],
+  });
+}
+
 function RadarStatusChip() {
   const data = useValue(liveDataAtom);
+  const visible = useValue(paneVisibleAtom);
   const dockMode = useValue(dockModeAtom);
 
   const summary = (data && data.summary) || {};
@@ -1268,10 +1315,10 @@ function RadarStatusChip() {
       }),
       jsx("button", {
         type: "button",
-        onClick: () => cycleDockMode(),
-        title: `Painel lateral Team Radar: ${DOCK_MODE_LABELS[dockMode]} (clique para alternar Auto → Fixo → Oculto)`,
-        className: `px-1 text-[0.65rem] rounded border border-white/10 cursor-pointer ${dockMode === "hidden" ? "text-(--ui-text-tertiary,#6b7280) opacity-65" : "text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6)"}`,
-        children: `◫ ${DOCK_MODE_LABELS[dockMode]}`,
+        onClick: () => toggleDockedPane(),
+        title: `${visible ? "Ocultar" : "Mostrar"} painel lateral Team Radar (modo atual: ${DOCK_MODE_LABELS[dockMode]})`,
+        className: `px-1 text-[0.65rem] rounded border cursor-pointer ${visible ? "border-emerald-500/35 text-emerald-300 bg-emerald-500/10" : "border-white/10 text-(--ui-text-tertiary,#6b7280) opacity-75 hover:opacity-100"}`,
+        children: visible ? "◫ Ocultar" : "◫ Mostrar",
       }),
     ],
   });
@@ -1303,10 +1350,24 @@ export default {
         },
       },
       {
+        id: "titlebar-toggle",
+        area: "titleBar.tools.right",
+        order: 40,
+        render: () => jsx(RadarTitlebarToggle, {}),
+      },
+      {
         id: "status",
         area: STATUSBAR_AREAS.right,
         order: 125,
         render: () => jsx(RadarStatusChip, {}),
+      },
+      {
+        id: "cmd-toggle-dock",
+        area: "palette",
+        data: {
+          label: "Team Radar: Mostrar / Ocultar painel lateral",
+          run: () => toggleDockedPane(),
+        },
       },
       {
         id: "cmd-open",
@@ -1320,7 +1381,7 @@ export default {
         id: "cmd-cycle-dock",
         area: "palette",
         data: {
-          label: "Team Radar: Alternar painel lateral (Auto / Fixo / Oculto)",
+          label: "Team Radar: Alternar modo do painel (Auto / Fixo / Oculto)",
           run: () => cycleDockMode(),
         },
       },
