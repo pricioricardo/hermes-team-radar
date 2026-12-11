@@ -377,6 +377,24 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
             ).fetchall()
         }
         links = [dict(r) for r in kconn.execute("SELECT parent_id, child_id FROM task_links").fetchall()]
+        block_reasons: dict[str, str] = {}
+        try:
+            for ev in kconn.execute(
+                "SELECT task_id, payload FROM task_events WHERE kind = 'blocked' ORDER BY id DESC LIMIT 200"
+            ).fetchall():
+                tid = ev["task_id"]
+                if tid in block_reasons:
+                    continue
+                raw_p = ev["payload"]
+                if isinstance(raw_p, str):
+                    try:
+                        parsed = json.loads(raw_p)
+                        if isinstance(parsed, dict) and parsed.get("reason"):
+                            block_reasons[tid] = str(parsed["reason"])[:400]
+                    except Exception:
+                        pass
+        except sqlite3.OperationalError:
+            pass
     finally:
         kconn.close()
 
@@ -433,6 +451,10 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                         round(now - float(rt["last_heartbeat_at"]), 1)
                         if rt.get("last_heartbeat_at") else None
                     )
+                    tot_tok = sess.get("total_tokens", 0)
+                    ctx_tok = sess.get("context_tokens")
+                    stalled = (pid_alive is False) or (hb_age is not None and hb_age >= 180.0)
+                    high_burn = (tot_tok >= 2_000_000) or (ctx_tok is not None and ctx_tok >= 160_000)
                     flow = {
                         "profile": profile,
                         "task_id": rt["id"],
@@ -442,6 +464,8 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                         "started_at": rt.get("started_at"),
                         "elapsed_seconds": round(now - float(rt["started_at"]), 1) if rt.get("started_at") else None,
                         "heartbeat_age_seconds": hb_age,
+                        "stalled": stalled,
+                        "high_burn": high_burn,
                         "configured_model": cfg["configured_model"],
                         "configured_provider": cfg["configured_provider"],
                         "model_override": rt.get("model_override"),
@@ -506,6 +530,13 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                             })
 
             state = "working" if running_tasks else ("blocked" if blocked_tasks else ("ready" if ready_tasks else "idle"))
+            enriched_blocked = [
+                {
+                    **bt,
+                    "block_reason": block_reasons.get(bt["id"]) or bt.get("last_failure_error") or None,
+                }
+                for bt in blocked_tasks[:5]
+            ]
             members.append({
                 "profile": profile,
                 "state": state,
@@ -522,7 +553,7 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                 "active_task": running_tasks[0] if running_tasks else None,
                 "running_tasks": running_tasks,
                 "active_flows": member_flows,
-                "blocked_tasks": blocked_tasks[:5],
+                "blocked_tasks": enriched_blocked,
                 "latest_session": latest_session,
             })
 

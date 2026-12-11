@@ -119,6 +119,33 @@ class TestTeamRadarCollector(unittest.TestCase):
         self.assertIn("FALLBACK fallback-grok", rendered)
         self.assertIn("terminal", rendered)
 
+    def test_detects_stalled_high_burn_and_block_reason(self) -> None:
+        now = time.time()
+        kconn = sqlite3.connect(self.board_dir / "kanban.db")
+        kconn.execute(
+            "CREATE TABLE task_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT, kind TEXT, payload TEXT, created_at INTEGER)"
+        )
+        kconn.execute(
+            "INSERT INTO task_events (task_id, kind, payload, created_at) VALUES ('t_2', 'blocked', ?, ?)",
+            (json.dumps({"reason": "Waiting on parent SHA"}), int(now) - 10),
+        )
+        kconn.execute("UPDATE tasks SET last_heartbeat_at = ? WHERE id = 't_1'", (int(now) - 300,))
+        kconn.commit()
+        kconn.close()
+
+        sconn = sqlite3.connect(self.home / "profiles" / "agent-a" / "state.db")
+        sconn.execute("ALTER TABLE sessions ADD COLUMN input_tokens INTEGER DEFAULT 0")
+        sconn.execute("UPDATE sessions SET input_tokens = 2500000 WHERE id = 'sess_live_1'")
+        sconn.commit()
+        sconn.close()
+
+        data = collect_team_radar(board="demo", hermes_home=self.home)
+        flow = data["active_flows"][0]
+        self.assertTrue(flow["stalled"])
+        self.assertTrue(flow["high_burn"])
+        agent_b = next(m for m in data["members"] if m["profile"] == "agent-b")
+        self.assertEqual(agent_b["blocked_tasks"][0]["block_reason"], "Waiting on parent SHA")
+
 
 if __name__ == "__main__":
     unittest.main()

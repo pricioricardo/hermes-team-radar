@@ -20,6 +20,90 @@ import { jsx, jsxs } from "react/jsx-runtime";
 const ID = "hermes-team-radar";
 const ROUTE_PATH = "/team-radar";
 const DOCK_MODES = ["auto", "always", "hidden"];
+
+const I18N_BUNDLES = {
+  en: {
+    auto: "Auto",
+    always: "Pinned",
+    hidden: "Hidden",
+    runningSection: "Running",
+    blockedSection: "Blocked",
+    teamSection: "Team",
+    fallbacksSection: "Fallbacks",
+    noActive: "No active Kanban workers.",
+    loading: "Loading Team Radar…",
+    updated: "Updated",
+    showIdle: "Idle",
+    hideIdle: "Hide idle",
+    showBtn: "Show",
+    hideBtn: "Hide",
+    now: "Now",
+    subagents: "Subagents",
+    active: "active",
+    done: "done",
+    stalled: "STALLED",
+    highBurn: "HIGH BURN",
+    copyId: "Copy ID",
+    copied: "Copied",
+    noBlockReason: "No block reason recorded.",
+    cmdToggle: "Team Radar: Toggle side pane",
+    cmdOpen: "Team Radar: Open full page",
+    cmdCycle: "Team Radar: Cycle pane mode (Auto / Pinned / Hidden)",
+  },
+  pt: {
+    auto: "Auto",
+    always: "Fixo",
+    hidden: "Oculto",
+    runningSection: "Em execução",
+    blockedSection: "Bloqueadas",
+    teamSection: "Equipe",
+    fallbacksSection: "Fallbacks",
+    noActive: "Nenhum agente Kanban em execução.",
+    loading: "Carregando Team Radar…",
+    updated: "Atualizado",
+    showIdle: "Ociosos",
+    hideIdle: "Ocultar ociosos",
+    showBtn: "Mostrar",
+    hideBtn: "Ocultar",
+    now: "Agora",
+    subagents: "Subagentes",
+    active: "ativo",
+    done: "fim",
+    stalled: "TRAVADO",
+    highBurn: "ALTO CONSUMO",
+    copyId: "Copiar ID",
+    copied: "Copiado",
+    noBlockReason: "Sem motivo de bloqueio registrado.",
+    cmdToggle: "Team Radar: Mostrar / Ocultar painel lateral",
+    cmdOpen: "Team Radar: Abrir página completa",
+    cmdCycle: "Team Radar: Alternar modo do painel (Auto / Fixo / Oculto)",
+  },
+};
+
+function isPortugueseLocale() {
+  try {
+    const lang = (typeof navigator !== "undefined" && (navigator.language || (navigator.languages && navigator.languages[0]))) || "";
+    return String(lang).toLowerCase().startsWith("pt");
+  } catch {
+    return false;
+  }
+}
+
+function tr(key) {
+  try {
+    if (_ctx && _ctx.i18n && typeof _ctx.i18n.t === "function") {
+      const out = _ctx.i18n.t(key);
+      if (out && out !== key) return out;
+    }
+  } catch { /* noop */ }
+  const bundle = isPortugueseLocale() ? I18N_BUNDLES.pt : I18N_BUNDLES.en;
+  return bundle[key] || I18N_BUNDLES.en[key] || key;
+}
+
+function dockModeLabel(mode) {
+  return tr(mode);
+}
+
 const DOCK_MODE_LABELS = { auto: "Auto", always: "Fixo", hidden: "Oculto" };
 
 function readStoredDockMode(ctx) {
@@ -43,6 +127,8 @@ function writeStoredDockMode(ctx, mode) {
 const dockModeAtom = atom("auto");
 const paneVisibleAtom = atom(false);
 const showIdleAtom = atom(false);
+const expandedBlockAtom = atom(null);
+const copiedIdAtom = atom(null);
 const selectedBoardAtom = atom("");
 const liveDataAtom = atom(null);
 const liveErrorAtom = atom(null);
@@ -54,7 +140,36 @@ let _pollDisposer = null;
 let _pollInFlight = false;
 let _seenAlertKeys = new Set();
 let _seenBlockedKeys = new Set();
+let _seenStallKeys = new Set();
+let _seenBurnKeys = new Set();
 let _hasInitialSnapshot = false;
+
+function copyTextSafe(text) {
+  try {
+    if (_ctx && _ctx.os && typeof _ctx.os.writeClipboard === "function") {
+      _ctx.os.writeClipboard(String(text));
+    } else if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(String(text)).catch(() => {});
+    }
+    copiedIdAtom.set(String(text));
+    const clearCopied = () => {
+      if (copiedIdAtom.get() === String(text)) copiedIdAtom.set(null);
+    };
+    if (_ctx && typeof _ctx.setTimeout === "function") {
+      _ctx.setTimeout(clearCopied, 1500);
+    } else {
+      setTimeout(clearCopied, 1500);
+    }
+  } catch { /* noop */ }
+}
+
+function petSaySafe(text, tone = "info") {
+  try {
+    if (_ctx && _ctx.pet && typeof _ctx.pet.say === "function") {
+      _ctx.pet.say(String(text).slice(0, 118), { id: "radar-alert", tone, ttlMs: 8000 });
+    }
+  } catch { /* noop */ }
+}
 
 function notifyOsSafe(title, body) {
   try {
@@ -68,17 +183,37 @@ function emitTransitionAlerts(res) {
   if (!res || !res.ok) return;
   const alerts = Array.isArray(res.fallback_alerts) ? res.fallback_alerts : [];
   const members = Array.isArray(res.members) ? res.members : [];
+  const flows = Array.isArray(res.active_flows) ? res.active_flows : [];
   const currentAlertKeys = new Set();
   const currentBlockedKeys = new Set();
+  const currentStallKeys = new Set();
+  const currentBurnKeys = new Set();
 
   for (const sw of alerts) {
     const key = `${sw.profile}:${sw.task_id || ""}:${sw.actual_model || ""}`;
     currentAlertKeys.add(key);
     if (_hasInitialSnapshot && !_seenAlertKeys.has(key)) {
-      notifyOsSafe(
-        `Team Radar · Fallback em ${sw.profile}`,
-        `${sw.expected_model || "?"} → ${sw.actual_model || "?"}${sw.actual_provider ? ` (${sw.actual_provider})` : ""}`
-      );
+      const msg = `${sw.expected_model || "?"} → ${sw.actual_model || "?"}${sw.actual_provider ? ` (${sw.actual_provider})` : ""}`;
+      notifyOsSafe(`Team Radar · Fallback (${sw.profile})`, msg);
+      petSaySafe(`Fallback ${sw.profile}: ${sw.actual_model || "?"}`, "wait");
+    }
+  }
+
+  for (const f of flows) {
+    if (f.stalled) {
+      const key = `${f.profile}:${f.task_id}`;
+      currentStallKeys.add(key);
+      if (_hasInitialSnapshot && !_seenStallKeys.has(key)) {
+        notifyOsSafe(`Team Radar · ${f.profile} stalled`, `#${f.task_id} (${f.task_title || ""})`);
+        petSaySafe(`${f.profile} stalled on #${f.task_id}`, "error");
+      }
+    }
+    if (f.high_burn) {
+      const key = `${f.profile}:${f.task_id}`;
+      currentBurnKeys.add(key);
+      if (_hasInitialSnapshot && !_seenBurnKeys.has(key)) {
+        notifyOsSafe(`Team Radar · High token burn (${f.profile})`, `#${f.task_id}: ${fmtTokens(f.total_tokens || 0)} tokens`);
+      }
     }
   }
 
@@ -88,15 +223,18 @@ function emitTransitionAlerts(res) {
       currentBlockedKeys.add(key);
       if (_hasInitialSnapshot && !_seenBlockedKeys.has(key)) {
         notifyOsSafe(
-          `Team Radar · ${m.profile} bloqueado`,
-          `Board ${res.board || "kanban"}: ${(m.counts && m.counts.blocked) || 1} tarefa(s) bloqueada(s) aguardando atenção.`
+          `Team Radar · ${m.profile} blocked`,
+          `Board ${res.board || "kanban"}: ${(m.counts && m.counts.blocked) || 1} blocked task(s).`
         );
+        petSaySafe(`${m.profile} blocked on ${res.board || "kanban"}`, "wait");
       }
     }
   }
 
   _seenAlertKeys = currentAlertKeys;
   _seenBlockedKeys = currentBlockedKeys;
+  _seenStallKeys = currentStallKeys;
+  _seenBurnKeys = currentBurnKeys;
   _hasInitialSnapshot = true;
 }
 
@@ -951,6 +1089,16 @@ function DockedFlowCard({ flow }) {
             style: modeBadgeStyle(mode),
             children: mode,
           }),
+          flow.stalled && jsx("span", {
+            className: "text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/40",
+            title: flow.pid_alive === false ? "Worker PID dead" : `Heartbeat ${fmtDuration(flow.heartbeat_age_seconds)}`,
+            children: tr("stalled"),
+          }),
+          flow.high_burn && jsx("span", {
+            className: "text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-500/40",
+            title: `Total: ${(flow.total_tokens || 0).toLocaleString()} | Context: ${(flow.context_tokens || 0).toLocaleString()}`,
+            children: tr("highBurn"),
+          }),
         ],
       }),
 
@@ -1033,12 +1181,15 @@ function RadarDockedPane() {
   const data = useValue(liveDataAtom);
   const error = useValue(liveErrorAtom);
   const showIdle = useValue(showIdleAtom);
+  const expandedBlockId = useValue(expandedBlockAtom);
+  const copiedId = useValue(copiedIdAtom);
 
   const summary = (data && data.summary) || {};
   const taskCounts = summary.counts || {};
   const activeFlows = (data && data.active_flows) || [];
   const rawMembers = (data && data.members) || [];
   const members = [...rawMembers].sort((a, b) => (STATE_ORDER[a.state] ?? 9) - (STATE_ORDER[b.state] ?? 9));
+  const blockedList = members.flatMap((m) => (m.blocked_tasks || []).map((bt) => ({ ...bt, profile: m.profile })));
   const alerts = (data && data.fallback_alerts) || [];
   const running = taskCounts.running ?? activeFlows.length;
   const blocked = taskCounts.blocked || 0;
@@ -1154,15 +1305,73 @@ function RadarDockedPane() {
           children: [
             jsx("div", {
               className: "text-[10px] font-semibold uppercase tracking-wider text-emerald-400",
-              children: `Em execução (${activeFlows.length})`,
+              children: `${tr("runningSection")} (${activeFlows.length})`,
             }),
             activeFlows.map((f) => jsx(DockedFlowCard, { flow: f }, `${f.profile}-${f.task_id}`)),
           ],
         })
         : jsx("div", {
-          className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) rounded border border-white/10 bg-white/[0.02] px-2.5 py-3 text-center",
-          children: data ? "Nenhum agente Kanban em execução." : "Carregando Team Radar…",
+          className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.1)) bg-(--ui-surface-secondary,rgba(255,255,255,0.02)) px-2.5 py-3 text-center",
+          children: data ? tr("noActive") : tr("loading"),
         }),
+
+      blockedList.length > 0 && jsxs("section", {
+        className: "flex flex-col gap-1.5",
+        children: [
+          jsx("div", {
+            className: "text-[10px] font-semibold uppercase tracking-wider text-amber-300",
+            children: `${tr("blockedSection")} (${blockedList.length})`,
+          }),
+          blockedList.slice(0, 5).map((bt) => {
+            const isOpen = expandedBlockId === bt.id;
+            return jsxs("div", {
+              className: "rounded border border-amber-500/35 bg-amber-500/[0.06] p-2 flex flex-col gap-1.5",
+              children: [
+                jsxs("button", {
+                  type: "button",
+                  onClick: () => expandedBlockAtom.set(isOpen ? null : bt.id),
+                  className: "w-full text-left flex items-start justify-between gap-1.5 cursor-pointer",
+                  children: [
+                    jsxs("div", {
+                      className: "min-w-0 flex-1",
+                      children: [
+                        jsxs("div", {
+                          className: "flex items-center gap-1 text-[10px]",
+                          children: [
+                            jsx("span", { className: "font-semibold text-amber-300", children: bt.profile }),
+                            jsx("code", { className: "text-(--ui-text-tertiary,#9ca3af)", children: `#${bt.id}` }),
+                            bt.block_kind && jsx("span", { className: "px-1 rounded bg-amber-500/20 text-amber-200 text-[9px] uppercase", children: bt.block_kind }),
+                          ],
+                        }),
+                        jsx("div", { className: "text-[11px] font-medium leading-snug mt-0.5 break-words", children: bt.title || bt.id }),
+                      ],
+                    }),
+                    jsx("span", { className: "text-[10px] text-amber-300 shrink-0", children: isOpen ? "▾" : "▸" }),
+                  ],
+                }),
+                isOpen && jsxs("div", {
+                  className: "border-t border-amber-500/25 pt-1.5 flex flex-col gap-1.5 text-[10px]",
+                  children: [
+                    jsx("div", {
+                      className: "text-(--ui-text-secondary,#e5e7eb) leading-relaxed break-words",
+                      children: bt.block_reason || tr("noBlockReason"),
+                    }),
+                    jsx("div", {
+                      className: "flex justify-end",
+                      children: jsx("button", {
+                        type: "button",
+                        onClick: () => copyTextSafe(bt.id),
+                        className: "px-1.5 py-0.5 rounded border border-amber-500/35 text-amber-200 hover:bg-amber-500/15 cursor-pointer font-mono text-[10px]",
+                        children: copiedId === bt.id ? `✓ ${tr("copied")}` : `${tr("copyId")} #${bt.id}`,
+                      }),
+                    }),
+                  ],
+                }),
+              ],
+            }, bt.id);
+          }),
+        ],
+      }),
 
       members.length > 0 && (() => {
         const activeMembers = members.filter((m) => {
@@ -1330,6 +1539,11 @@ export default {
   defaultEnabled: true,
   register(ctx) {
     _ctx = ctx;
+    try {
+      if (ctx.i18n && typeof ctx.i18n.register === "function") {
+        ctx.i18n.register(I18N_BUNDLES);
+      }
+    } catch { /* noop */ }
     dockModeAtom.set(readStoredDockMode(ctx));
 
     const disposeBase = ctx.registerMany([
