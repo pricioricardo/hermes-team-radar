@@ -237,17 +237,23 @@ function TelemetryPills({ src }) {
   const outTok = src.output_tokens || 0;
   const cacheTok = (src.cache_read_tokens || 0) + (src.cache_write_tokens || 0);
   const reasonTok = src.reasoning_tokens || 0;
+  const totalTok = src.total_tokens || (inTok + outTok + cacheTok);
   const apiCalls = src.api_call_count || 0;
   const toolCalls = src.tool_call_count || 0;
   const msgs = src.message_count || 0;
   const cost = fmtCost(src.cost_usd);
-  const hasTokens = ctxTok != null || inTok > 0 || outTok > 0 || cacheTok > 0;
+  const hasTokens = totalTok > 0 || ctxTok != null || inTok > 0 || outTok > 0 || cacheTok > 0;
   const hasCounts = apiCalls > 0 || toolCalls > 0 || msgs > 0;
   if (!hasTokens && !hasCounts && !cost) return null;
 
   return jsxs("div", {
     className: "flex flex-wrap gap-1.5 text-[11px] font-mono",
     children: [
+      totalTok > 0 && jsx("span", {
+        className: "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 font-semibold",
+        title: `Total consumido na sessão: ${totalTok.toLocaleString()} (in ${inTok.toLocaleString()} + out ${outTok.toLocaleString()} + cache ${cacheTok.toLocaleString()}${reasonTok > 0 ? ` | think ${reasonTok.toLocaleString()}` : ""})`,
+        children: `tot ${fmtTokens(totalTok)}`,
+      }),
       ctxTok != null && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30",
         title: `Contexto atual (prompt_tokens): ${ctxTok.toLocaleString()}`,
@@ -795,8 +801,15 @@ function DockedFlowCard({ flow }) {
   const expected = flow.model_override || flow.configured_model;
   const actual = flow.actual_model;
   const ctxTok = flow.context_tokens;
+  const inTok = flow.input_tokens || 0;
+  const outTok = flow.output_tokens || 0;
+  const cacheTok = (flow.cache_read_tokens || 0) + (flow.cache_write_tokens || 0);
+  const reasonTok = flow.reasoning_tokens || 0;
+  const totalTok = flow.total_tokens || (inTok + outTok + cacheTok);
+  const apiCalls = flow.api_call_count || 0;
   const toolCalls = flow.tool_call_count || 0;
   const cost = fmtCost(flow.cost_usd);
+  const hasTelemetry = totalTok > 0 || ctxTok != null || inTok > 0 || outTok > 0 || cacheTok > 0 || reasonTok > 0 || apiCalls > 0 || toolCalls > 0 || cost;
 
   return jsxs("div", {
     className: "rounded-md border p-2.5 flex flex-col gap-1.5 bg-emerald-500/[0.05]",
@@ -864,10 +877,35 @@ function DockedFlowCard({ flow }) {
         ],
       }),
 
-      (ctxTok != null || toolCalls > 0 || cost) && jsxs("div", {
+      hasTelemetry && jsxs("div", {
         className: "flex flex-wrap gap-1 text-[10px] font-mono text-(--ui-text-tertiary,#9ca3af)",
         children: [
-          ctxTok != null && jsx("span", { className: "px-1 py-0.5 rounded bg-sky-500/15 text-sky-300", children: `ctx ${fmtTokens(ctxTok)}` }),
+          totalTok > 0 && jsx("span", {
+            className: "px-1 py-0.5 rounded bg-amber-500/15 text-amber-200 font-semibold",
+            title: `Total consumido na sessão: ${totalTok.toLocaleString()} (in ${inTok.toLocaleString()} + out ${outTok.toLocaleString()} + cache ${cacheTok.toLocaleString()}${reasonTok > 0 ? ` | think ${reasonTok.toLocaleString()}` : ""})`,
+            children: `tot ${fmtTokens(totalTok)}`,
+          }),
+          ctxTok != null && jsx("span", {
+            className: "px-1 py-0.5 rounded bg-sky-500/15 text-sky-300",
+            title: `Contexto atual (prompt_tokens): ${ctxTok.toLocaleString()}`,
+            children: `ctx ${fmtTokens(ctxTok)}`,
+          }),
+          (inTok > 0 || outTok > 0) && jsx("span", {
+            className: "px-1 py-0.5 rounded bg-white/5 text-(--ui-text-secondary,#d1d5db)",
+            title: `Input: ${inTok.toLocaleString()} | Output: ${outTok.toLocaleString()}`,
+            children: `in ${fmtTokens(inTok)} · out ${fmtTokens(outTok)}`,
+          }),
+          cacheTok > 0 && jsx("span", {
+            className: "px-1 py-0.5 rounded bg-white/5",
+            title: `Cache read/write: ${cacheTok.toLocaleString()}`,
+            children: `cache ${fmtTokens(cacheTok)}`,
+          }),
+          reasonTok > 0 && jsx("span", {
+            className: "px-1 py-0.5 rounded bg-purple-500/15 text-purple-300",
+            title: `Reasoning tokens: ${reasonTok.toLocaleString()}`,
+            children: `think ${fmtTokens(reasonTok)}`,
+          }),
+          apiCalls > 0 && jsx("span", { className: "px-1 py-0.5 rounded bg-white/5", children: `${apiCalls} API` }),
           toolCalls > 0 && jsx("span", { className: "px-1 py-0.5 rounded bg-white/5", children: `${toolCalls} tools` }),
           cost && jsx("span", { className: "px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300", children: cost }),
         ],
@@ -1041,7 +1079,7 @@ function RadarDockedPane() {
                     jsx("span", {
                       style: { width: 6, height: 6, borderRadius: "9999px", background: c.dot, flexShrink: 0 },
                     }),
-                    jsx("span", { className: "text-[11px] font-medium truncate", children: m.profile }),
+                    jsx("span", { className: "text-[11px] font-medium truncate", title: m.profile, children: m.profile }),
                   ],
                 }),
                 jsxs("div", {
