@@ -111,7 +111,7 @@ def radar_command(raw_args: str = "", **_kwargs: Any) -> str:
     if tokens and tokens[0] in ("help", "-h", "--help"):
         return (
             "Uso: /radar [board] [json] | /radar boards\n"
-            "Exemplos: /radar | /radar suaterapia | /radar suaterapia json"
+            "Exemplos: /radar | /radar my-board | /radar my-board json"
         )
     if tokens and tokens[0] == "boards":
         boards = list_boards()
@@ -129,7 +129,7 @@ def radar_command(raw_args: str = "", **_kwargs: Any) -> str:
 
 
 def setup_argparse(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--board", default=None, help="Slug do board Kanban (ex.: suaterapia)")
+    parser.add_argument("--board", default=None, help="Slug do board Kanban (ex.: my-board)")
     parser.add_argument("--json", action="store_true", help="Saída em JSON")
     parser.add_argument("--boards", action="store_true", help="Listar boards disponíveis")
 
