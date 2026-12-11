@@ -1,6 +1,7 @@
+manifest_version: 2
 name: hermes-team-radar
-version: 0.1.0
-description: "Live read-only team radar for Hermes Kanban boards: active agents, real vs. configured/fallback models, subagents, and recent tool calls via /radar and Dashboard tab."
+version: 0.2.0
+description: "Live read-only team radar for Hermes Kanban boards: active agents, real vs. configured/fallback models & providers, subagents, session tokens, and recent tool calls via /radar and Desktop docked pane."
 author: pricioricardo
 kind: standalone
 provides_commands:
