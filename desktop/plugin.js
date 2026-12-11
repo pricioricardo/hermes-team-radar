@@ -6,16 +6,166 @@
  */
 
 import {
+  atom,
   host,
+  PANES_AREA,
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
   STATUSBAR_AREAS,
+  useValue,
 } from "@hermes/plugin-sdk";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 
 const ID = "hermes-team-radar";
 const ROUTE_PATH = "/team-radar";
+const DOCK_MODE_STORAGE_KEY = "hermes-team-radar:dockMode";
+const DOCK_MODES = ["auto", "always", "hidden"];
+const DOCK_MODE_LABELS = { auto: "Auto", always: "Fixo", hidden: "Oculto" };
+
+function readStoredDockMode(ctx) {
+  try {
+    if (ctx && ctx.storage && typeof ctx.storage.get === "function") {
+      const v = ctx.storage.get("dockMode", null);
+      if (DOCK_MODES.includes(v)) return v;
+    }
+  } catch { /* noop */ }
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const v = window.localStorage.getItem(DOCK_MODE_STORAGE_KEY);
+      if (DOCK_MODES.includes(v)) return v;
+    }
+  } catch { /* noop */ }
+  return "auto";
+}
+
+function writeStoredDockMode(ctx, mode) {
+  try {
+    if (ctx && ctx.storage && typeof ctx.storage.set === "function") {
+      ctx.storage.set("dockMode", mode);
+    }
+  } catch { /* noop */ }
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(DOCK_MODE_STORAGE_KEY, mode);
+    }
+  } catch { /* noop */ }
+}
+
+const dockModeAtom = atom("auto");
+const selectedBoardAtom = atom("");
+const liveDataAtom = atom(null);
+const liveErrorAtom = atom(null);
+const boardsAtom = atom([]);
+
+let _ctx = null;
+let _paneDisposer = null;
+let _pollTimer = null;
+let _pollInFlight = false;
+
+function hasActiveKanbanWork(data) {
+  if (!data || !data.ok) return false;
+  const flows = Array.isArray(data.active_flows) ? data.active_flows : [];
+  if (flows.length > 0) return true;
+  const counts = (data.summary && data.summary.counts) || {};
+  return (counts.running || 0) > 0 || (counts.blocked || 0) > 0;
+}
+
+function shouldShowDockedPane(mode, data) {
+  if (mode === "always") return true;
+  if (mode === "hidden") return false;
+  return hasActiveKanbanWork(data);
+}
+
+function clearDockedPane() {
+  if (_paneDisposer) {
+    try { _paneDisposer(); } catch { /* noop */ }
+    _paneDisposer = null;
+  }
+}
+
+function syncDockedPane() {
+  if (!_ctx || !PANES_AREA) return;
+  const want = shouldShowDockedPane(dockModeAtom.get(), liveDataAtom.get());
+  if (want && !_paneDisposer) {
+    try {
+      _paneDisposer = _ctx.register({
+        id: "pane",
+        area: PANES_AREA,
+        title: "Team Radar",
+        data: {
+          placement: "right",
+          dock: { pane: "workspace", pos: "right" },
+          width: "300px",
+        },
+        render: () => jsx(RadarDockedPane, { ctx: _ctx }),
+      });
+    } catch {
+      _paneDisposer = null;
+    }
+  } else if (!want && _paneDisposer) {
+    clearDockedPane();
+  }
+}
+
+function setDockMode(mode) {
+  if (!DOCK_MODES.includes(mode)) return;
+  dockModeAtom.set(mode);
+  writeStoredDockMode(_ctx, mode);
+  syncDockedPane();
+}
+
+function cycleDockMode() {
+  const cur = dockModeAtom.get();
+  const next = DOCK_MODES[(DOCK_MODES.indexOf(cur) + 1) % DOCK_MODES.length];
+  setDockMode(next);
+}
+
+async function pollLiveOnce(boardOverride) {
+  if (!_ctx || _pollInFlight) return;
+  _pollInFlight = true;
+  try {
+    const b = boardOverride !== undefined ? boardOverride : selectedBoardAtom.get();
+    const qs = b ? `?board=${encodeURIComponent(b)}` : "";
+    const res = await _ctx.rest(`/live${qs}`);
+    liveDataAtom.set(res);
+    liveErrorAtom.set(null);
+    if (!b && res && res.board) {
+      selectedBoardAtom.set(res.board);
+    }
+    syncDockedPane();
+  } catch (e) {
+    liveErrorAtom.set(e && e.message ? e.message : String(e));
+  } finally {
+    _pollInFlight = false;
+  }
+}
+
+async function pollBoardsOnce() {
+  if (!_ctx) return;
+  try {
+    const res = await _ctx.rest("/boards");
+    if (res && Array.isArray(res.boards)) {
+      boardsAtom.set(res.boards);
+    }
+  } catch { /* noop */ }
+}
+
+function startSharedPolling() {
+  stopSharedPolling();
+  pollBoardsOnce();
+  pollLiveOnce();
+  _pollTimer = setInterval(() => {
+    pollLiveOnce();
+  }, 3500);
+}
+
+function stopSharedPolling() {
+  if (_pollTimer) {
+    clearInterval(_pollTimer);
+    _pollTimer = null;
+  }
+}
 
 function fmtDuration(sec) {
   if (sec == null || Number.isNaN(sec)) return "?";
@@ -453,48 +603,47 @@ function MemberCard({ m, flowsByProfile }) {
 
 const STATE_ORDER = { working: 0, blocked: 1, ready: 2, idle: 3 };
 
-function TeamRadarPage({ ctx }) {
-  const [boards, setBoards] = useState([]);
-  const [selectedBoard, setSelectedBoard] = useState("");
-  const [data, setData] = useState(null);
-  const [error, setError] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const boardRef = useRef("");
-  boardRef.current = selectedBoard;
+function DockModeSelector({ compact = false }) {
+  const dockMode = useValue(dockModeAtom);
+  return jsxs("div", {
+    className: "inline-flex items-center rounded border border-white/15 bg-black/20 p-0.5",
+    role: "group",
+    "aria-label": "Modo do painel lateral Team Radar",
+    children: DOCK_MODES.map((m) => {
+      const active = dockMode === m;
+      return jsx("button", {
+        type: "button",
+        onClick: () => setDockMode(m),
+        title: m === "auto"
+          ? "Abrir painel automaticamente quando houver agentes Kanban rodando ou bloqueados"
+          : m === "always"
+            ? "Manter painel lateral sempre aberto"
+            : "Ocultar painel lateral",
+        className: `${compact ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-1 text-[11px]"} rounded cursor-pointer transition-colors ${active ? "bg-emerald-500/25 text-emerald-300 font-semibold" : "text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6)"}`,
+        children: DOCK_MODE_LABELS[m],
+      }, m);
+    }),
+  });
+}
 
-  const fetchData = useCallback(async (boardOverride) => {
-    try {
-      const b = boardOverride !== undefined ? boardOverride : boardRef.current;
-      const qs = b ? `?board=${encodeURIComponent(b)}` : "";
-      const res = await ctx.rest(`/live${qs}`);
-      setData(res);
-      setError(null);
-      if (!b && res && res.board) {
-        setSelectedBoard(res.board);
-      }
-    } catch (e) {
-      setError(e && e.message ? e.message : String(e));
-    } finally {
-      setLoading(false);
+function TeamRadarPage({ ctx }) {
+  const boards = useValue(boardsAtom);
+  const selectedBoard = useValue(selectedBoardAtom);
+  const data = useValue(liveDataAtom);
+  const error = useValue(liveErrorAtom);
+  const loading = data === null && error === null;
+
+  const fetchData = useCallback((boardOverride) => {
+    if (boardOverride !== undefined) {
+      selectedBoardAtom.set(boardOverride);
     }
-  }, [ctx]);
+    pollLiveOnce(boardOverride);
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    ctx.rest("/boards")
-      .then((res) => {
-        if (!cancelled && res && Array.isArray(res.boards)) {
-          setBoards(res.boards);
-        }
-      })
-      .catch(() => {});
-    fetchData();
-    const timer = setInterval(() => fetchData(), 3000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [ctx, fetchData]);
+    pollBoardsOnce();
+    pollLiveOnce();
+  }, [ctx]);
 
   const summary = (data && data.summary) || {};
   const taskCounts = summary.counts || {};
@@ -528,12 +677,17 @@ function TeamRadarPage({ ctx }) {
           jsxs("div", {
             className: "flex items-center gap-2",
             children: [
+              jsxs("div", {
+                className: "flex items-center gap-1.5",
+                children: [
+                  jsx("span", { className: "text-[11px] text-(--ui-text-tertiary,#9ca3af)", children: "Painel lateral:" }),
+                  jsx(DockModeSelector, {}),
+                ],
+              }),
               boards.length > 0 && jsx("select", {
                 value: selectedBoard || (data && data.board) || "",
                 onChange: (e) => {
-                  const next = e.target.value;
-                  setSelectedBoard(next);
-                  fetchData(next);
+                  fetchData(e.target.value);
                 },
                 className: "text-xs rounded border border-white/15 bg-black/25 px-2.5 py-1.5",
                 children: boards.map((b) =>
@@ -634,34 +788,349 @@ function TeamRadarPage({ ctx }) {
   });
 }
 
-function RadarStatusChip({ ctx }) {
-  const [data, setData] = useState(null);
+function DockedFlowCard({ flow }) {
+  const mode = flow.model_status || "unknown";
+  const tools = (flow.recent_tools || []).slice(-4);
+  const subagents = flow.subagents || [];
+  const expected = flow.model_override || flow.configured_model;
+  const actual = flow.actual_model;
+  const ctxTok = flow.context_tokens;
+  const toolCalls = flow.tool_call_count || 0;
+  const cost = fmtCost(flow.cost_usd);
 
-  useEffect(() => {
-    let cancelled = false;
-    const poll = () => {
-      ctx.rest("/live")
-        .then((res) => { if (!cancelled && res && res.ok) setData(res); })
-        .catch(() => {});
-    };
-    poll();
-    const t = setInterval(poll, 6000);
-    return () => { cancelled = true; clearInterval(t); };
-  }, [ctx]);
+  return jsxs("div", {
+    className: "rounded-md border p-2.5 flex flex-col gap-1.5 bg-emerald-500/[0.05]",
+    style: { borderColor: "rgba(16,185,129,0.35)" },
+    children: [
+      jsxs("div", {
+        className: "flex items-center justify-between gap-1.5",
+        children: [
+          jsxs("div", {
+            className: "flex items-center gap-1.5 min-w-0",
+            children: [
+              jsx("span", {
+                style: {
+                  width: 7,
+                  height: 7,
+                  borderRadius: "9999px",
+                  background: "#10b981",
+                  boxShadow: "0 0 0 2px rgba(16,185,129,0.25)",
+                  flexShrink: 0,
+                },
+              }),
+              jsx("span", {
+                className: "text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 truncate",
+                children: flow.profile,
+              }),
+              jsx("code", {
+                className: "text-[10px] text-(--ui-text-tertiary,#9ca3af) shrink-0",
+                children: `#${flow.task_id}`,
+              }),
+            ],
+          }),
+          jsx("span", {
+            className: "text-[10px] font-mono text-emerald-300 shrink-0",
+            children: fmtDuration(flow.elapsed_seconds),
+          }),
+        ],
+      }),
+
+      jsx("div", {
+        className: "text-xs font-medium leading-snug break-words",
+        children: flow.task_title || flow.task_id,
+      }),
+
+      flow.last_activity && jsxs("div", {
+        className: "text-[11px] rounded bg-black/25 border border-white/10 px-2 py-1 flex items-center gap-1.5 min-w-0",
+        children: [
+          jsx("span", { className: "text-[9px] uppercase tracking-wider text-emerald-400 shrink-0", children: "Agora" }),
+          jsx("span", { className: "truncate text-(--ui-text-secondary,#e5e7eb)", title: flow.last_activity, children: flow.last_activity }),
+        ],
+      }),
+
+      jsxs("div", {
+        className: "flex flex-wrap items-center gap-1 text-[10px]",
+        children: [
+          jsx("code", {
+            className: "px-1.5 py-0.5 rounded bg-white/5 truncate max-w-[175px]",
+            title: actual && actual !== expected ? `${expected || "?"} → ${actual}` : (actual || expected || "?"),
+            children: actual && actual !== expected ? `${expected || "?"} → ${actual}` : (actual || expected || "?"),
+          }),
+          jsx("span", {
+            className: "text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded-full",
+            style: modeBadgeStyle(mode),
+            children: mode,
+          }),
+        ],
+      }),
+
+      (ctxTok != null || toolCalls > 0 || cost) && jsxs("div", {
+        className: "flex flex-wrap gap-1 text-[10px] font-mono text-(--ui-text-tertiary,#9ca3af)",
+        children: [
+          ctxTok != null && jsx("span", { className: "px-1 py-0.5 rounded bg-sky-500/15 text-sky-300", children: `ctx ${fmtTokens(ctxTok)}` }),
+          toolCalls > 0 && jsx("span", { className: "px-1 py-0.5 rounded bg-white/5", children: `${toolCalls} tools` }),
+          cost && jsx("span", { className: "px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300", children: cost }),
+        ],
+      }),
+
+      subagents.length > 0 && jsx("div", {
+        className: "text-[10px] text-(--ui-text-tertiary,#9ca3af) border-t border-white/10 pt-1",
+        children: `Subagentes: ${subagents.filter((s) => s.active).length}/${subagents.length} ativos`,
+      }),
+
+      tools.length > 0 && jsxs("div", {
+        className: "flex flex-wrap items-center gap-1 pt-0.5",
+        children: tools.map((t, idx) =>
+          jsx("span", {
+            className: "text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-(--ui-text-secondary,#d1d5db)",
+            children: typeof t === "string" ? t : (t.name || t.tool || "?"),
+          }, idx)
+        ),
+      }),
+    ],
+  });
+}
+
+function RadarDockedPane() {
+  const boards = useValue(boardsAtom);
+  const selectedBoard = useValue(selectedBoardAtom);
+  const data = useValue(liveDataAtom);
+  const error = useValue(liveErrorAtom);
+
+  const summary = (data && data.summary) || {};
+  const taskCounts = summary.counts || {};
+  const activeFlows = (data && data.active_flows) || [];
+  const rawMembers = (data && data.members) || [];
+  const members = [...rawMembers].sort((a, b) => (STATE_ORDER[a.state] ?? 9) - (STATE_ORDER[b.state] ?? 9));
+  const alerts = (data && data.fallback_alerts) || [];
+  const running = taskCounts.running ?? activeFlows.length;
+  const blocked = taskCounts.blocked || 0;
+  const queued = (taskCounts.ready || 0) + (taskCounts.todo || 0);
+  const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : "#6b7280";
+
+  return jsxs("div", {
+    className: "h-full overflow-y-auto p-3 flex flex-col gap-3 text-(--ui-text-primary,#f3f4f6)",
+    children: [
+      jsxs("div", {
+        className: "flex items-center justify-between gap-2",
+        children: [
+          jsxs("div", {
+            className: "flex items-center gap-1.5 min-w-0",
+            children: [
+              jsx("span", {
+                style: {
+                  width: 8,
+                  height: 8,
+                  borderRadius: "9999px",
+                  background: dotColor,
+                  flexShrink: 0,
+                },
+              }),
+              jsx("span", { className: "text-xs font-semibold truncate", children: "Team Radar" }),
+              data && data.board && boards.length <= 1 && jsx("code", {
+                className: "text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-(--ui-text-tertiary,#9ca3af) truncate",
+                children: data.board,
+              }),
+            ],
+          }),
+          jsxs("div", {
+            className: "flex items-center gap-1 shrink-0",
+            children: [
+              jsx("button", {
+                type: "button",
+                onClick: () => pollLiveOnce(),
+                title: "Atualizar agora",
+                className: "text-[11px] px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/10 cursor-pointer",
+                children: "↻",
+              }),
+              jsx("button", {
+                type: "button",
+                onClick: () => host.navigate(ROUTE_PATH),
+                title: "Abrir página completa do Team Radar",
+                className: "text-[11px] px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/10 cursor-pointer",
+                children: "↗",
+              }),
+            ],
+          }),
+        ],
+      }),
+
+      jsxs("div", {
+        className: "flex items-center justify-between gap-1.5 flex-wrap",
+        children: [
+          jsx(DockModeSelector, { compact: true }),
+          boards.length > 1 && jsx("select", {
+            value: selectedBoard || (data && data.board) || "",
+            onChange: (e) => {
+              selectedBoardAtom.set(e.target.value);
+              pollLiveOnce(e.target.value);
+            },
+            className: "text-[10px] rounded border border-white/15 bg-black/25 px-1.5 py-0.5 max-w-[120px]",
+            children: boards.map((b) =>
+              jsx("option", { value: b.slug, children: b.slug }, b.slug)
+            ),
+          }),
+        ],
+      }),
+
+      jsxs("div", {
+        className: "flex flex-wrap gap-1 text-[10px]",
+        children: [
+          jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-medium",
+            children: `${running} exec`,
+          }),
+          blocked > 0 && jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 text-amber-300 font-medium",
+            children: `${blocked} bloq`,
+          }),
+          jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300",
+            children: `${queued} fila`,
+          }),
+          jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)",
+            children: `${taskCounts.done || 0} done`,
+          }),
+          (summary.fallback_count || alerts.length) > 0 && jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold",
+            children: `!${summary.fallback_count || alerts.length} fb`,
+          }),
+        ],
+      }),
+
+      error && jsx("div", {
+        className: "text-[11px] rounded border border-red-500/40 bg-red-500/10 text-red-300 px-2 py-1.5",
+        children: `Erro: ${error}`,
+      }),
+
+      activeFlows.length > 0
+        ? jsxs("section", {
+          className: "flex flex-col gap-2",
+          children: [
+            jsx("div", {
+              className: "text-[10px] font-semibold uppercase tracking-wider text-emerald-400",
+              children: `Em execução (${activeFlows.length})`,
+            }),
+            activeFlows.map((f) => jsx(DockedFlowCard, { flow: f }, `${f.profile}-${f.task_id}`)),
+          ],
+        })
+        : jsx("div", {
+          className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) rounded border border-white/10 bg-white/[0.02] px-2.5 py-3 text-center",
+          children: data ? "Nenhum agente Kanban em execução." : "Carregando Team Radar…",
+        }),
+
+      members.length > 0 && jsxs("section", {
+        className: "flex flex-col gap-1.5",
+        children: [
+          jsx("div", {
+            className: "text-[10px] font-semibold uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af)",
+            children: `Equipe (${members.length})`,
+          }),
+          members.map((m) => {
+            const c = stateColors(m.state);
+            const counts = m.counts || {};
+            const waiting = (counts.ready || 0) + (counts.todo || 0);
+            return jsxs("div", {
+              className: "rounded border px-2 py-1.5 flex items-center justify-between gap-2 bg-white/[0.02]",
+              style: { borderColor: c.border },
+              children: [
+                jsxs("div", {
+                  className: "flex items-center gap-1.5 min-w-0",
+                  children: [
+                    jsx("span", {
+                      style: { width: 6, height: 6, borderRadius: "9999px", background: c.dot, flexShrink: 0 },
+                    }),
+                    jsx("span", { className: "text-[11px] font-medium truncate", children: m.profile }),
+                  ],
+                }),
+                jsxs("div", {
+                  className: "flex items-center gap-1 shrink-0 text-[10px] font-mono",
+                  children: [
+                    waiting > 0 && jsx("span", {
+                      className: "text-sky-300",
+                      children: `${waiting} fila`,
+                    }),
+                    (counts.blocked || 0) > 0 && jsx("span", {
+                      className: "text-amber-300",
+                      children: `${counts.blocked} bloq`,
+                    }),
+                    jsx("span", {
+                      className: "px-1.5 py-0.5 rounded-full text-[9px] uppercase font-semibold",
+                      style: { background: c.badgeBg, color: c.badgeFg },
+                      children: m.state,
+                    }),
+                  ],
+                }),
+              ],
+            }, m.profile);
+          }),
+        ],
+      }),
+
+      alerts.length > 0 && jsxs("section", {
+        className: "rounded border border-red-500/30 bg-red-500/[0.06] p-2 flex flex-col gap-1",
+        children: [
+          jsx("div", {
+            className: "text-[10px] font-semibold uppercase tracking-wider text-red-300",
+            children: `Fallbacks (${alerts.length})`,
+          }),
+          alerts.slice(0, 4).map((sw, idx) =>
+            jsxs("div", {
+              className: "text-[10px] flex items-center justify-between gap-1.5 truncate",
+              children: [
+                jsx("span", { className: "font-semibold truncate", children: sw.profile }),
+                jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) font-mono truncate", children: `${sw.expected_model || "?"} → ${sw.actual_model || "?"}` }),
+              ],
+            }, idx)
+          ),
+        ],
+      }),
+
+      data && data.collected_at && jsx("div", {
+        className: "text-[10px] font-mono text-(--ui-text-tertiary,#9ca3af) text-right mt-auto pt-1",
+        children: `Atualizado ${fmtTs(data.collected_at)}`,
+      }),
+    ],
+  });
+}
+
+function RadarStatusChip() {
+  const data = useValue(liveDataAtom);
+  const dockMode = useValue(dockModeAtom);
 
   const summary = (data && data.summary) || {};
   const running = summary.counts ? (summary.counts.running || 0) : (summary.active_workers || 0);
+  const blocked = summary.counts ? (summary.counts.blocked || 0) : 0;
   const fallback = summary.fallback_count || 0;
   const label = data
-    ? `Radar ${running} exec${fallback ? ` !${fallback}` : ""}`
+    ? `Radar ${running} exec${blocked ? ` · ${blocked} bloq` : ""}${fallback ? ` !${fallback}` : ""}`
     : "Radar";
+  const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : null;
 
-  return jsx("button", {
-    type: "button",
-    onClick: () => host.navigate(ROUTE_PATH),
-    title: "Abrir Team Radar",
-    className: "px-1.5 text-[0.6875rem] text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) cursor-pointer",
-    children: label,
+  return jsxs("div", {
+    className: "inline-flex items-center gap-0.5",
+    children: [
+      jsxs("button", {
+        type: "button",
+        onClick: () => host.navigate(ROUTE_PATH),
+        title: "Abrir Team Radar (página completa)",
+        className: "inline-flex items-center gap-1 px-1.5 text-[0.6875rem] text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) cursor-pointer",
+        children: [
+          dotColor && jsx("span", {
+            style: { width: 6, height: 6, borderRadius: "9999px", background: dotColor, display: "inline-block" },
+          }),
+          label,
+        ],
+      }),
+      jsx("button", {
+        type: "button",
+        onClick: () => cycleDockMode(),
+        title: `Painel lateral Team Radar: ${DOCK_MODE_LABELS[dockMode]} (clique para alternar Auto → Fixo → Oculto)`,
+        className: `px-1 text-[0.65rem] rounded border border-white/10 cursor-pointer ${dockMode === "hidden" ? "text-(--ui-text-tertiary,#6b7280) opacity-65" : "text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6)"}`,
+        children: `◫ ${DOCK_MODE_LABELS[dockMode]}`,
+      }),
+    ],
   });
 }
 
@@ -670,7 +1139,10 @@ export default {
   name: "Team Radar",
   defaultEnabled: true,
   register(ctx) {
-    ctx.registerMany([
+    _ctx = ctx;
+    dockModeAtom.set(readStoredDockMode(ctx));
+
+    const disposeBase = ctx.registerMany([
       {
         id: "page",
         area: ROUTES_AREA,
@@ -691,8 +1163,20 @@ export default {
         id: "status",
         area: STATUSBAR_AREAS.right,
         order: 125,
-        render: () => jsx(RadarStatusChip, { ctx }),
+        render: () => jsx(RadarStatusChip, {}),
       },
     ]);
+
+    syncDockedPane();
+    startSharedPolling();
+
+    return () => {
+      stopSharedPolling();
+      clearDockedPane();
+      if (typeof disposeBase === "function") {
+        try { disposeBase(); } catch { /* noop */ }
+      }
+      _ctx = null;
+    };
   },
 };
