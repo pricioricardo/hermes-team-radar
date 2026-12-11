@@ -12,6 +12,7 @@ import {
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
   STATUSBAR_AREAS,
+  TITLEBAR_AREAS,
   useValue,
 } from "@hermes/plugin-sdk";
 import { useCallback, useEffect } from "react";
@@ -1565,7 +1566,7 @@ export default {
       },
       {
         id: "titlebar-toggle",
-        area: "titleBar.tools.right",
+        area: TITLEBAR_AREAS.right,
         order: 40,
         render: () => jsx(RadarTitlebarToggle, {}),
       },

@@ -141,7 +141,7 @@ flowchart LR
 ```
 
 - **100% read-only:** opens local `kanban.db` and sibling profile `state.db` files exclusively in SQLite read-only URI mode (`?mode=ro`) and reads profile `config.yaml` model/provider settings. Never writes to Hermes files.
-- **Local PID liveness check:** checks whether a running Kanban worker PID is still alive using `os.kill(pid, 0)` (signal 0 — no signal sent).
+- **Local PID liveness check:** checks whether a running Kanban worker PID is still alive using `os.kill(pid, 0)` on POSIX (signal 0 — no signal sent) and `OpenProcess`/`GetExitCodeProcess` on Windows.
 - **Zero network, zero shell, zero credentials:** no external network calls, no shell commands, no telemetry, no self-updating code, and no credential or `.env` reads.
 - **Safe by design:** passes `hermes plugins validate --install-deps` with no core overrides and stays strictly inside the Desktop plugin SDK surface.
 

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -27,8 +28,11 @@ def get_hermes_home() -> Path:
     base = Path(env).expanduser() if env else Path.home() / ".hermes"
     # When invoked from a secondary profile's plugin host, HERMES_HOME points to
     # <root>/profiles/<name>. Kanban boards and sibling profiles live at <root>.
-    if not (base / "kanban").exists() and base.parent.name == "profiles" and (base.parent.parent / "kanban").exists():
-        return base.parent.parent
+    has_local_kanban = (base / "kanban").exists() or (base / "kanban.db").exists()
+    if not has_local_kanban and base.parent.name == "profiles":
+        parent_root = base.parent.parent
+        if (parent_root / "kanban").exists() or (parent_root / "kanban.db").exists():
+            return parent_root
     return base
 
 
@@ -75,31 +79,56 @@ def list_boards(hermes_home: Optional[Path] = None) -> list[dict[str, Any]]:
                     "db_path": str(db),
                     "is_current": entry.name == current_slug,
                 })
+    default_db = home / "kanban.db"
     legacy_db = home / "kanban" / "kanban.db"
-    if legacy_db.is_file() and not any(b["slug"] == "default" for b in results):
+    chosen_default_db = default_db if default_db.is_file() else (legacy_db if legacy_db.is_file() else None)
+    if chosen_default_db is not None and not any(b["slug"] == "default" for b in results):
         results.append({
             "slug": "default",
-            "db_path": str(legacy_db),
+            "db_path": str(chosen_default_db),
             "is_current": current_slug in (None, "default"),
         })
     return results
 
 
-def resolve_board_dir(board: Optional[str] = None, hermes_home: Optional[Path] = None) -> tuple[str, Optional[Path]]:
+def resolve_board_paths(
+    board: Optional[str] = None,
+    hermes_home: Optional[Path] = None,
+) -> tuple[str, Optional[Path], Optional[Path]]:
+    """Return ``(slug, db_path, logs_dir)`` for the requested or active Kanban board.
+
+    Hermes stores the ``default`` board at ``<root>/kanban.db`` with worker logs
+    under ``<root>/kanban/logs`` (and legacy installs may have ``<root>/kanban/kanban.db``),
+    while named boards live at ``<root>/kanban/boards/<slug>/kanban.db`` with logs
+    at ``<root>/kanban/boards/<slug>/logs``.
+    """
     home = hermes_home or get_hermes_home()
     slug = board or os.environ.get("HERMES_KANBAN_BOARD") or _read_current_board_slug(home)
     if slug:
         candidate = home / "kanban" / "boards" / slug
         if (candidate / "kanban.db").is_file():
-            return slug, candidate
-        if slug == "default" and (home / "kanban" / "kanban.db").is_file():
-            return "default", home / "kanban"
-        return slug, None
+            return slug, candidate / "kanban.db", candidate / "logs"
+        if slug == "default":
+            if (home / "kanban.db").is_file():
+                return "default", home / "kanban.db", home / "kanban" / "logs"
+            if (home / "kanban" / "kanban.db").is_file():
+                return "default", home / "kanban" / "kanban.db", home / "kanban" / "logs"
+        return slug, None, None
     boards = list_boards(home)
     if boards:
-        first = boards[0]
-        return first["slug"], Path(first["db_path"]).parent
-    return "default", None
+        chosen = next((b for b in boards if b.get("is_current")), boards[0])
+        db_path = Path(chosen["db_path"])
+        if chosen["slug"] == "default" and db_path == home / "kanban.db":
+            logs_dir = home / "kanban" / "logs"
+        else:
+            logs_dir = db_path.parent / "logs"
+        return chosen["slug"], db_path, logs_dir
+    return "default", None, None
+
+
+def resolve_board_dir(board: Optional[str] = None, hermes_home: Optional[Path] = None) -> tuple[str, Optional[Path]]:
+    slug, db_path, _ = resolve_board_paths(board, hermes_home)
+    return slug, (db_path.parent if db_path is not None else None)
 
 
 def _read_profile_config(profile: str, hermes_home: Path) -> dict[str, Any]:
@@ -148,8 +177,10 @@ def _profile_state_db(profile: str, hermes_home: Path) -> Path:
     return hermes_home / "profiles" / profile / "state.db"
 
 
-def _session_id_from_log(board_dir: Path, task_id: str) -> Optional[str]:
-    log_path = board_dir / "logs" / f"{task_id}.log"
+def _session_id_from_log(logs_dir: Optional[Path], task_id: str) -> Optional[str]:
+    if logs_dir is None:
+        return None
+    log_path = logs_dir / f"{task_id}.log"
     if not log_path.is_file():
         return None
     try:
@@ -327,9 +358,47 @@ def _classify_model_status(configured: Optional[str], override: Optional[str], a
     return "fallback"
 
 
+def _pid_alive_windows(pid: int) -> Optional[bool]:
+    """Check process liveness on Windows without sending CTRL_C_EVENT."""
+    import ctypes
+    from ctypes import wintypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+
+    win_dll = getattr(ctypes, "WinDLL", None)
+    get_last_error = getattr(ctypes, "get_last_error", None)
+    if win_dll is None or get_last_error is None:
+        return None
+
+    kernel32 = win_dll("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        if get_last_error() == ERROR_ACCESS_DENIED:
+            return True
+        return False
+    try:
+        exit_code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return None
+        return exit_code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid_alive(pid: Optional[int]) -> Optional[bool]:
     if not pid or pid <= 0:
         return None
+    if sys.platform == "win32":
+        return _pid_alive_windows(pid)
     try:
         os.kill(pid, 0)
         return True
@@ -341,9 +410,9 @@ def _pid_alive(pid: Optional[int]) -> Optional[bool]:
 
 def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] = None) -> dict[str, Any]:
     home = hermes_home or get_hermes_home()
-    slug, board_dir = resolve_board_dir(board, home)
+    slug, db_path, logs_dir = resolve_board_paths(board, home)
     now = time.time()
-    if board_dir is None:
+    if db_path is None:
         return {
             "ok": False,
             "error": f"Kanban board '{slug}' not found",
@@ -352,7 +421,7 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
             "collected_at": now,
         }
 
-    kconn = _connect_ro(board_dir / "kanban.db")
+    kconn = _connect_ro(db_path)
     if kconn is None:
         return {
             "ok": False,
@@ -432,7 +501,7 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                 used_sids: set[str] = set()
                 for rt in running_tasks:
                     sess: dict[str, Any] = {}
-                    sid = _session_id_from_log(board_dir, rt["id"])
+                    sid = _session_id_from_log(logs_dir, rt["id"])
                     if sconn is not None:
                         if not sid:
                             sid = _find_recent_kanban_session(sconn, rt.get("started_at"), exclude_ids=used_sids)
