@@ -30,23 +30,62 @@ const I18N_BUNDLES = {
     runningSection: "Running",
     blockedSection: "Blocked",
     teamSection: "Team",
+    agentsSection: "Agents",
     fallbacksSection: "Fallbacks",
+    fallbacks24hTitle: "Fallback / model switch alerts (24h)",
     noActive: "No active Kanban workers.",
+    noBoardData: "No Kanban board data found.",
     loading: "Loading Team Radar…",
     updated: "Updated",
+    refresh: "Refresh",
+    refreshNow: "Refresh now",
     showIdle: "Idle",
     hideIdle: "Hide idle",
     showBtn: "Show",
     hideBtn: "Hide",
     now: "Now",
+    modelLabel: "Model:",
+    providerLabel: "Provider",
+    providerSwitched: "Provider switched",
     subagents: "Subagents",
     active: "active",
+    activePlural: "active",
     done: "done",
     stalled: "STALLED",
     highBurn: "HIGH BURN",
     copyId: "Copy ID",
     copied: "Copied",
     noBlockReason: "No block reason recorded.",
+    deadSuffix: " (dead)",
+    hbAgo: "ago",
+    totalSessionTokens: "Total session tokens",
+    currentContext: "Current context (prompt_tokens)",
+    lastSession: "Last session",
+    activeSession: "Active session",
+    dockModeAria: "Team Radar side pane mode",
+    dockAutoTip: "Open side pane automatically when Kanban agents are running or blocked",
+    dockAlwaysTip: "Keep side pane always open",
+    dockHiddenTip: "Hide side pane",
+    subtitleDefault: "Live view of agents, tasks, runtime, tokens, context, and tools",
+    sidePaneLabel: "Side pane:",
+    runningTasks: "Running tasks",
+    kpiRunning: "Running",
+    kpiBlocked: "Blocked",
+    kpiReady: "Ready",
+    kpiTodo: "Todo",
+    kpiDone: "Done",
+    shortRun: "run",
+    shortBlocked: "blk",
+    shortReady: "Ready",
+    shortQueued: "queue",
+    shortDone: "done",
+    errorPrefix: "Error",
+    openFullPageTip: "Open Team Radar full page",
+    hidePaneTip: "Hide Team Radar side pane",
+    showPaneTip: "Show Team Radar side pane",
+    sidePaneToggleTip: "Team Radar side pane",
+    currentModeLabel: "current mode",
+    localeToggleTip: "Switch language (EN / PT)",
     cmdToggle: "Team Radar: Toggle side pane",
     cmdOpen: "Team Radar: Open full page",
     cmdCycle: "Team Radar: Cycle pane mode (Auto / Pinned / Hidden)",
@@ -58,54 +97,123 @@ const I18N_BUNDLES = {
     runningSection: "Em execução",
     blockedSection: "Bloqueadas",
     teamSection: "Equipe",
+    agentsSection: "Agentes",
     fallbacksSection: "Fallbacks",
+    fallbacks24hTitle: "Alertas de fallback / troca de modelo (24h)",
     noActive: "Nenhum agente Kanban em execução.",
+    noBoardData: "Nenhum dado de board Kanban encontrado.",
     loading: "Carregando Team Radar…",
     updated: "Atualizado",
+    refresh: "Atualizar",
+    refreshNow: "Atualizar agora",
     showIdle: "Ociosos",
     hideIdle: "Ocultar ociosos",
     showBtn: "Mostrar",
     hideBtn: "Ocultar",
     now: "Agora",
+    modelLabel: "Modelo:",
+    providerLabel: "Provedor",
+    providerSwitched: "Provedor trocado",
     subagents: "Subagentes",
     active: "ativo",
+    activePlural: "ativos",
     done: "fim",
     stalled: "TRAVADO",
     highBurn: "ALTO CONSUMO",
     copyId: "Copiar ID",
     copied: "Copiado",
     noBlockReason: "Sem motivo de bloqueio registrado.",
+    deadSuffix: " (morto)",
+    hbAgo: "atrás",
+    totalSessionTokens: "Total consumido na sessão",
+    currentContext: "Contexto atual (prompt_tokens)",
+    lastSession: "Última sessão",
+    activeSession: "Sessão ativa",
+    dockModeAria: "Modo do painel lateral Team Radar",
+    dockAutoTip: "Abrir painel automaticamente quando houver agentes Kanban rodando ou bloqueados",
+    dockAlwaysTip: "Manter painel lateral sempre aberto",
+    dockHiddenTip: "Ocultar painel lateral",
+    subtitleDefault: "Visão ao vivo de agentes, tarefas, tempo, tokens, contexto e ferramentas",
+    sidePaneLabel: "Painel lateral:",
+    runningTasks: "Tarefas em execução",
+    kpiRunning: "Em execução",
+    kpiBlocked: "Bloqueadas",
+    kpiReady: "Prontas",
+    kpiTodo: "Todo",
+    kpiDone: "Concluídas",
+    shortRun: "exec",
+    shortBlocked: "bloq",
+    shortReady: "Prontas",
+    shortQueued: "fila",
+    shortDone: "done",
+    errorPrefix: "Erro",
+    openFullPageTip: "Abrir página completa do Team Radar",
+    hidePaneTip: "Ocultar painel Team Radar",
+    showPaneTip: "Mostrar painel Team Radar",
+    sidePaneToggleTip: "painel lateral Team Radar",
+    currentModeLabel: "modo atual",
+    localeToggleTip: "Alternar idioma (EN / PT)",
     cmdToggle: "Team Radar: Mostrar / Ocultar painel lateral",
     cmdOpen: "Team Radar: Abrir página completa",
     cmdCycle: "Team Radar: Alternar modo do painel (Auto / Fixo / Oculto)",
   },
 };
 
-function isPortugueseLocale() {
+const localeOverrideAtom = atom(null);
+const appLocaleTickAtom = atom(0);
+
+function readStoredLocale(ctx) {
   try {
-    const lang = (typeof navigator !== "undefined" && (navigator.language || (navigator.languages && navigator.languages[0]))) || "";
-    return String(lang).toLowerCase().startsWith("pt");
-  } catch {
-    return false;
-  }
+    if (ctx && ctx.storage && typeof ctx.storage.get === "function") {
+      const v = ctx.storage.get("locale", null);
+      if (v === "en" || v === "pt") return v;
+    }
+  } catch { /* noop */ }
+  return null;
+}
+
+function writeStoredLocale(ctx, loc) {
+  try {
+    if (ctx && ctx.storage && typeof ctx.storage.set === "function") {
+      ctx.storage.set("locale", loc);
+    }
+  } catch { /* noop */ }
+}
+
+function activeLocale() {
+  const override = localeOverrideAtom.get();
+  if (override === "en" || override === "pt") return override;
+  try {
+    if (_ctx && _ctx.i18n && typeof _ctx.i18n.locale === "string") {
+      return _ctx.i18n.locale.toLowerCase().startsWith("pt") ? "pt" : "en";
+    }
+  } catch { /* noop */ }
+  return "en";
+}
+
+function togglePluginLocale() {
+  const next = activeLocale() === "pt" ? "en" : "pt";
+  localeOverrideAtom.set(next);
+  writeStoredLocale(_ctx, next);
 }
 
 function tr(key) {
+  const override = localeOverrideAtom.get();
+  if (override === "en" || override === "pt") {
+    return (I18N_BUNDLES[override] && I18N_BUNDLES[override][key]) || I18N_BUNDLES.en[key] || key;
+  }
   try {
     if (_ctx && _ctx.i18n && typeof _ctx.i18n.t === "function") {
       const out = _ctx.i18n.t(key);
       if (out && out !== key) return out;
     }
   } catch { /* noop */ }
-  const bundle = isPortugueseLocale() ? I18N_BUNDLES.pt : I18N_BUNDLES.en;
-  return bundle[key] || I18N_BUNDLES.en[key] || key;
+  return I18N_BUNDLES.en[key] || key;
 }
 
 function dockModeLabel(mode) {
   return tr(mode);
 }
-
-const DOCK_MODE_LABELS = { auto: "Auto", always: "Fixo", hidden: "Oculto" };
 
 function readStoredDockMode(ctx) {
   try {
@@ -449,12 +557,12 @@ function TelemetryPills({ src }) {
     children: [
       totalTok > 0 && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 font-semibold",
-        title: `Total consumido na sessão: ${totalTok.toLocaleString()} (in ${inTok.toLocaleString()} + out ${outTok.toLocaleString()} + cache ${cacheTok.toLocaleString()}${reasonTok > 0 ? ` | think ${reasonTok.toLocaleString()}` : ""})`,
+        title: `${tr("totalSessionTokens")}: ${totalTok.toLocaleString()} (in ${inTok.toLocaleString()} + out ${outTok.toLocaleString()} + cache ${cacheTok.toLocaleString()}${reasonTok > 0 ? ` | think ${reasonTok.toLocaleString()}` : ""})`,
         children: `tot ${fmtTokens(totalTok)}`,
       }),
       ctxTok != null && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30",
-        title: `Contexto atual (prompt_tokens): ${ctxTok.toLocaleString()}`,
+        title: `${tr("currentContext")}: ${ctxTok.toLocaleString()}`,
         children: `ctx ${fmtTokens(ctxTok)}`,
       }),
       (inTok > 0 || outTok > 0) && jsx("span", {
@@ -539,11 +647,11 @@ function ActiveFlowCard({ flow }) {
               jsx("span", { className: "text-emerald-300 font-semibold", children: `⏱ ${fmtDuration(flow.elapsed_seconds)}` }),
               flow.heartbeat_age_seconds != null && jsx("span", {
                 className: "text-(--ui-text-tertiary,#9ca3af)",
-                children: `hb ${fmtDuration(flow.heartbeat_age_seconds)} atrás`,
+                children: `hb ${fmtDuration(flow.heartbeat_age_seconds)} ${tr("hbAgo")}`,
               }),
               flow.worker_pid && jsx("span", {
                 className: flow.pid_alive === false ? "text-red-400" : "text-(--ui-text-tertiary,#9ca3af)",
-                children: `pid ${flow.worker_pid}${flow.pid_alive === false ? " (morto)" : ""}`,
+                children: `pid ${flow.worker_pid}${flow.pid_alive === false ? tr("deadSuffix") : ""}`,
               }),
             ],
           }),
@@ -553,7 +661,7 @@ function ActiveFlowCard({ flow }) {
       flow.last_activity && jsxs("div", {
         className: "text-xs rounded bg-black/25 border border-white/10 px-2.5 py-1.5 flex items-center gap-2",
         children: [
-          jsx("span", { className: "text-[10px] uppercase tracking-wider text-emerald-400 shrink-0", children: "Agora" }),
+          jsx("span", { className: "text-[10px] uppercase tracking-wider text-emerald-400 shrink-0", children: tr("now") }),
           jsx("span", { className: "truncate text-(--ui-text-secondary,#e5e7eb)", children: flow.last_activity }),
         ],
       }),
@@ -561,7 +669,7 @@ function ActiveFlowCard({ flow }) {
       jsxs("div", {
         className: "text-xs flex flex-wrap items-center gap-1.5",
         children: [
-          jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af)", children: "Modelo:" }),
+          jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af)", children: tr("modelLabel") }),
           jsx("code", { className: "text-[11px] px-1.5 py-0.5 rounded bg-(--ui-surface-secondary,rgba(255,255,255,0.06))", children: expected || "?" }),
           actual && actual !== expected && jsxs("span", {
             className: "flex items-center gap-1.5",
@@ -573,8 +681,8 @@ function ActiveFlowCard({ flow }) {
           (flow.actual_provider || flow.configured_provider) && jsx("span", {
             className: "text-[10px] font-mono px-1.5 py-0.5 rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.12)) text-(--ui-text-secondary,#d1d5db)",
             title: flow.actual_provider && flow.configured_provider && flow.actual_provider !== flow.configured_provider
-              ? `Provedor trocado: ${flow.configured_provider} → ${flow.actual_provider}`
-              : `Provedor: ${flow.actual_provider || flow.configured_provider}`,
+              ? `${tr("providerSwitched")}: ${flow.configured_provider} → ${flow.actual_provider}`
+              : `${tr("providerLabel")}: ${flow.actual_provider || flow.configured_provider}`,
             children: flow.actual_provider && flow.configured_provider && flow.actual_provider !== flow.configured_provider
               ? `${flow.configured_provider} → ${flow.actual_provider}`
               : (flow.actual_provider || flow.configured_provider),
@@ -594,7 +702,7 @@ function ActiveFlowCard({ flow }) {
         children: [
           jsx("div", {
             className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) mb-1",
-            children: `Subagentes (${subagents.filter((s) => s.active).length}/${subagents.length} ativos)`,
+            children: `${tr("subagents")} (${subagents.filter((s) => s.active).length}/${subagents.length} ${tr("activePlural")})`,
           }),
           subagents.map((s, idx) =>
             jsxs("div", {
@@ -603,7 +711,7 @@ function ActiveFlowCard({ flow }) {
                 jsx("span", { className: "truncate", title: s.last_activity || s.session_id, children: s.last_activity || s.session_id }),
                 jsx("span", {
                   className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) shrink-0 font-mono",
-                  children: `${s.provider ? `${s.provider}/` : ""}${s.model || "?"} · ${s.active ? "ativo" : "fim"} · ${s.tool_call_count || 0} tools`,
+                  children: `${s.provider ? `${s.provider}/` : ""}${s.model || "?"} · ${s.active ? tr("active") : tr("done")} · ${s.tool_call_count || 0} tools`,
                 }),
               ],
             }, s.session_id || idx)
@@ -681,17 +789,17 @@ function MemberCard({ m, flowsByProfile }) {
       jsxs("div", {
         className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) flex flex-wrap gap-2",
         children: [
-          jsx("span", { children: `Exec: ${mc.running || 0}` }),
-          jsx("span", { children: `Bloq: ${mc.blocked || 0}` }),
-          jsx("span", { children: `Prontas: ${mc.ready || 0}` }),
-          jsx("span", { children: `Todo: ${mc.todo || 0}` }),
+          jsx("span", { children: `${tr("kpiRunning")}: ${mc.running || 0}` }),
+          jsx("span", { children: `${tr("kpiBlocked")}: ${mc.blocked || 0}` }),
+          jsx("span", { children: `${tr("kpiReady")}: ${mc.ready || 0}` }),
+          jsx("span", { children: `${tr("kpiTodo")}: ${mc.todo || 0}` }),
         ],
       }),
 
       jsxs("div", {
         className: "text-xs flex flex-wrap items-center gap-1.5",
         children: [
-          jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af)", children: "Modelo:" }),
+          jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af)", children: tr("modelLabel") }),
           jsx("code", { className: "text-[11px] px-1.5 py-0.5 rounded bg-white/5", children: m.configured_model || "?" }),
           actualModel && actualModel !== m.configured_model && jsxs("span", {
             className: "flex items-center gap-1.5",
@@ -740,7 +848,7 @@ function MemberCard({ m, flowsByProfile }) {
         children: [
           jsx("div", {
             className: "text-[10px] uppercase tracking-wider text-amber-400",
-            children: `Bloqueadas (${blocked.length})`,
+            children: `${tr("blockedSection")} (${blocked.length})`,
           }),
           blocked.slice(0, 3).map((bt) =>
             jsxs("div", {
@@ -769,7 +877,7 @@ function MemberCard({ m, flowsByProfile }) {
           jsxs("div", {
             className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) flex justify-between",
             children: [
-              jsx("span", { children: session.ended_at ? "Última sessão" : "Sessão ativa" }),
+              jsx("span", { children: session.ended_at ? tr("lastSession") : tr("activeSession") }),
               session.last_activity_at && jsx("span", { className: "font-mono", children: fmtTs(session.last_activity_at) }),
             ],
           }),
@@ -794,7 +902,7 @@ function MemberCard({ m, flowsByProfile }) {
         children: [
           jsx("div", {
             className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) mb-1",
-            children: `Subagentes (${subagents.length})`,
+            children: `${tr("subagents")} (${subagents.length})`,
           }),
           subagents.map((s, idx) =>
             jsxs("div", {
@@ -803,7 +911,7 @@ function MemberCard({ m, flowsByProfile }) {
                 jsx("span", { className: "truncate", children: s.last_activity || s.session_id }),
                 jsx("span", {
                   className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) shrink-0 font-mono",
-                  children: `${s.model || "?"} · ${s.active ? "ativo" : "fim"}`,
+                  children: `${s.model || "?"} · ${s.active ? tr("active") : tr("done")}`,
                 }),
               ],
             }, s.session_id || idx)
@@ -818,22 +926,24 @@ const STATE_ORDER = { working: 0, blocked: 1, ready: 2, idle: 3 };
 
 function DockModeSelector({ compact = false }) {
   const dockMode = useValue(dockModeAtom);
+  useValue(localeOverrideAtom);
+  useValue(appLocaleTickAtom);
   return jsxs("div", {
     className: "inline-flex items-center rounded border border-white/15 bg-black/20 p-0.5",
     role: "group",
-    "aria-label": "Modo do painel lateral Team Radar",
+    "aria-label": tr("dockModeAria"),
     children: DOCK_MODES.map((m) => {
       const active = dockMode === m;
       return jsx("button", {
         type: "button",
         onClick: () => setDockMode(m),
         title: m === "auto"
-          ? "Abrir painel automaticamente quando houver agentes Kanban rodando ou bloqueados"
+          ? tr("dockAutoTip")
           : m === "always"
-            ? "Manter painel lateral sempre aberto"
-            : "Ocultar painel lateral",
+            ? tr("dockAlwaysTip")
+            : tr("dockHiddenTip"),
         className: `${compact ? "px-1.5 py-0.5 text-[10px]" : "px-2 py-1 text-[11px]"} rounded cursor-pointer transition-colors ${active ? "bg-emerald-500/25 text-emerald-300 font-semibold" : "text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6)"}`,
-        children: DOCK_MODE_LABELS[m],
+        children: dockModeLabel(m),
       }, m);
     }),
   });
@@ -843,6 +953,8 @@ function TeamRadarPage({ ctx }) {
   const boards = useValue(boardsAtom);
   const selectedBoard = useValue(selectedBoardAtom);
   const data = useValue(liveDataAtom);
+  useValue(localeOverrideAtom);
+  useValue(appLocaleTickAtom);
   const error = useValue(liveErrorAtom);
   const loading = data === null && error === null;
 
@@ -883,7 +995,7 @@ function TeamRadarPage({ ctx }) {
                 className: "text-xs text-(--ui-text-tertiary,#9ca3af)",
                 children: data && data.board
                   ? `Board: ${data.board} · ${data.collected_at ? fmtTs(data.collected_at) : "live"} (poll 3s)`
-                  : "Visão ao vivo de agentes, tarefas, tempo, tokens, contexto e ferramentas",
+                  : tr("subtitleDefault"),
               }),
             ],
           }),
@@ -893,7 +1005,7 @@ function TeamRadarPage({ ctx }) {
               jsxs("div", {
                 className: "flex items-center gap-1.5",
                 children: [
-                  jsx("span", { className: "text-[11px] text-(--ui-text-tertiary,#9ca3af)", children: "Painel lateral:" }),
+                  jsx("span", { className: "text-[11px] text-(--ui-text-tertiary,#9ca3af)", children: tr("sidePaneLabel") }),
                   jsx(DockModeSelector, {}),
                 ],
               }),
@@ -909,9 +1021,16 @@ function TeamRadarPage({ ctx }) {
               }),
               jsx("button", {
                 type: "button",
+                onClick: () => togglePluginLocale(),
+                title: tr("localeToggleTip"),
+                className: "text-xs rounded border border-white/15 px-2 py-1.5 hover:bg-white/5 cursor-pointer font-mono",
+                children: activeLocale().toUpperCase(),
+              }),
+              jsx("button", {
+                type: "button",
                 onClick: () => fetchData(),
                 className: "text-xs rounded border border-white/15 px-2.5 py-1.5 hover:bg-white/5 cursor-pointer",
-                children: "Atualizar",
+                children: tr("refresh"),
               }),
             ],
           }),
@@ -921,11 +1040,11 @@ function TeamRadarPage({ ctx }) {
       jsxs("div", {
         className: "flex flex-wrap gap-2 text-xs",
         children: [
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-medium", children: `Em execução: ${taskCounts.running ?? activeFlows.length}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-amber-500/30 bg-amber-500/10 text-amber-300", children: `Bloqueadas: ${taskCounts.blocked || 0}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300", children: `Prontas: ${taskCounts.ready || 0}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `Todo: ${taskCounts.todo || 0}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `Concluídas: ${taskCounts.done || 0}` }),
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-medium", children: `${tr("kpiRunning")}: ${taskCounts.running ?? activeFlows.length}` }),
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-amber-500/30 bg-amber-500/10 text-amber-300", children: `${tr("kpiBlocked")}: ${taskCounts.blocked || 0}` }),
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300", children: `${tr("kpiReady")}: ${taskCounts.ready || 0}` }),
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `${tr("kpiTodo")}: ${taskCounts.todo || 0}` }),
+          jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `${tr("kpiDone")}: ${taskCounts.done || 0}` }),
           (summary.fallback_count || alerts.length) > 0 && jsx("span", {
             className: "px-2.5 py-1 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold",
             children: `Fallbacks (24h): ${summary.fallback_count || alerts.length}`,
@@ -940,12 +1059,12 @@ function TeamRadarPage({ ctx }) {
 
       loading && !data && jsx("div", {
         className: "text-xs text-(--ui-text-tertiary,#9ca3af) py-8 text-center",
-        children: "Carregando Team Radar…",
+        children: tr("loading"),
       }),
 
       data && !data.ok && jsx("div", {
         className: "text-xs rounded border border-amber-500/40 bg-amber-500/10 text-amber-200 px-3 py-2",
-        children: data.error || "Nenhum dado de board Kanban encontrado.",
+        children: data.error || tr("noBoardData"),
       }),
 
       activeFlows.length > 0 && jsxs("section", {
@@ -953,7 +1072,7 @@ function TeamRadarPage({ ctx }) {
         children: [
           jsx("h2", {
             className: "text-xs font-semibold uppercase tracking-wider text-emerald-400",
-            children: `Tarefas em execução (${activeFlows.length})`,
+            children: `${tr("runningTasks")} (${activeFlows.length})`,
           }),
           jsx("div", {
             className: "grid grid-cols-1 lg:grid-cols-2 gap-3",
@@ -967,7 +1086,7 @@ function TeamRadarPage({ ctx }) {
         children: [
           jsx("h2", {
             className: "text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af)",
-            children: `Agentes (${members.length})`,
+            children: `${tr("agentsSection")} (${members.length})`,
           }),
           jsx("div", {
             className: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3",
@@ -981,7 +1100,7 @@ function TeamRadarPage({ ctx }) {
         children: [
           jsx("div", {
             className: "text-xs font-semibold mb-2",
-            children: "Alertas de fallback / troca de modelo (24h)",
+            children: tr("fallbacks24hTitle"),
           }),
           alerts.slice(0, 10).map((sw, idx) =>
             jsxs("div", {
@@ -1063,7 +1182,7 @@ function DockedFlowCard({ flow }) {
       flow.last_activity && jsxs("div", {
         className: "text-[11px] rounded bg-black/25 border border-white/10 px-2 py-1 flex items-center gap-1.5 min-w-0",
         children: [
-          jsx("span", { className: "text-[9px] uppercase tracking-wider text-emerald-400 shrink-0", children: "Agora" }),
+          jsx("span", { className: "text-[9px] uppercase tracking-wider text-emerald-400 shrink-0", children: tr("now") }),
           jsx("span", { className: "truncate text-(--ui-text-secondary,#e5e7eb)", title: flow.last_activity, children: flow.last_activity }),
         ],
       }),
@@ -1079,8 +1198,8 @@ function DockedFlowCard({ flow }) {
           (flow.actual_provider || flow.configured_provider) && jsx("span", {
             className: "px-1.5 py-0.5 rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.12)) font-mono text-[9px] text-(--ui-text-secondary,#d1d5db) truncate max-w-[150px]",
             title: flow.actual_provider && flow.configured_provider && flow.actual_provider !== flow.configured_provider
-              ? `Provedor trocado: ${flow.configured_provider} → ${flow.actual_provider}`
-              : `Provedor: ${flow.actual_provider || flow.configured_provider}`,
+              ? `${tr("providerSwitched")}: ${flow.configured_provider} → ${flow.actual_provider}`
+              : `${tr("providerLabel")}: ${flow.actual_provider || flow.configured_provider}`,
             children: flow.actual_provider && flow.configured_provider && flow.actual_provider !== flow.configured_provider
               ? `${flow.configured_provider} → ${flow.actual_provider}`
               : (flow.actual_provider || flow.configured_provider),
@@ -1108,12 +1227,12 @@ function DockedFlowCard({ flow }) {
         children: [
           totalTok > 0 && jsx("span", {
             className: "px-1 py-0.5 rounded bg-amber-500/15 text-amber-200 font-semibold",
-            title: `Total consumido na sessão: ${totalTok.toLocaleString()} (in ${inTok.toLocaleString()} + out ${outTok.toLocaleString()} + cache ${cacheTok.toLocaleString()}${reasonTok > 0 ? ` | think ${reasonTok.toLocaleString()}` : ""})`,
+            title: `${tr("totalSessionTokens")}: ${totalTok.toLocaleString()} (in ${inTok.toLocaleString()} + out ${outTok.toLocaleString()} + cache ${cacheTok.toLocaleString()}${reasonTok > 0 ? ` | think ${reasonTok.toLocaleString()}` : ""})`,
             children: `tot ${fmtTokens(totalTok)}`,
           }),
           ctxTok != null && jsx("span", {
             className: "px-1 py-0.5 rounded bg-sky-500/15 text-sky-300",
-            title: `Contexto atual (prompt_tokens): ${ctxTok.toLocaleString()}`,
+            title: `${tr("currentContext")}: ${ctxTok.toLocaleString()}`,
             children: `ctx ${fmtTokens(ctxTok)}`,
           }),
           (inTok > 0 || outTok > 0) && jsx("span", {
@@ -1142,7 +1261,7 @@ function DockedFlowCard({ flow }) {
         children: [
           jsx("div", {
             className: "text-[9px] font-semibold uppercase tracking-wider",
-            children: `Subagentes (${subagents.filter((s) => s.active).length}/${subagents.length} ativos)`,
+            children: `${tr("subagents")} (${subagents.filter((s) => s.active).length}/${subagents.length} ${tr("activePlural")})`,
           }),
           subagents.slice(0, 4).map((s, idx) =>
             jsxs("div", {
@@ -1155,7 +1274,7 @@ function DockedFlowCard({ flow }) {
                 }),
                 jsx("span", {
                   className: `shrink-0 font-mono text-[9px] ${s.active ? "text-emerald-300" : "text-(--ui-text-tertiary,#9ca3af)"}`,
-                  children: `${s.active ? "ativo" : "fim"} · ${s.tool_call_count || 0}t`,
+                  children: `${s.active ? tr("active") : tr("done")} · ${s.tool_call_count || 0}t`,
                 }),
               ],
             }, s.session_id || idx)
@@ -1184,6 +1303,8 @@ function RadarDockedPane() {
   const showIdle = useValue(showIdleAtom);
   const expandedBlockId = useValue(expandedBlockAtom);
   const copiedId = useValue(copiedIdAtom);
+  useValue(localeOverrideAtom);
+  useValue(appLocaleTickAtom);
 
   const summary = (data && data.summary) || {};
   const taskCounts = summary.counts || {};
@@ -1228,21 +1349,21 @@ function RadarDockedPane() {
               jsx("button", {
                 type: "button",
                 onClick: () => pollLiveOnce(),
-                title: "Atualizar agora",
+                title: tr("refreshNow"),
                 className: "text-[11px] px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/10 cursor-pointer",
                 children: "↻",
               }),
               jsx("button", {
                 type: "button",
                 onClick: () => host.navigate(ROUTE_PATH),
-                title: "Abrir página completa do Team Radar",
+                title: tr("openFullPageTip"),
                 className: "text-[11px] px-1.5 py-0.5 rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.15)) hover:bg-white/10 cursor-pointer",
                 children: "↗",
               }),
               jsx("button", {
                 type: "button",
                 onClick: () => setDockMode("hidden"),
-                title: "Ocultar painel Team Radar",
+                title: tr("hidePaneTip"),
                 className: "text-[11px] px-1.5 py-0.5 rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.15)) hover:bg-white/10 cursor-pointer",
                 children: "×",
               }),
@@ -1274,19 +1395,19 @@ function RadarDockedPane() {
         children: [
           jsx("span", {
             className: "px-1.5 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-medium",
-            children: `${running} exec`,
+            children: `${running} ${tr("shortRun")}`,
           }),
           blocked > 0 && jsx("span", {
             className: "px-1.5 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 text-amber-300 font-medium",
-            children: `${blocked} bloq`,
+            children: `${blocked} ${tr("shortBlocked")}`,
           }),
           jsx("span", {
             className: "px-1.5 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300",
-            children: `${queued} fila`,
+            children: `${queued} ${tr("shortQueued")}`,
           }),
           jsx("span", {
             className: "px-1.5 py-0.5 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)",
-            children: `${taskCounts.done || 0} done`,
+            children: `${taskCounts.done || 0} ${tr("shortDone")}`,
           }),
           (summary.fallback_count || alerts.length) > 0 && jsx("span", {
             className: "px-1.5 py-0.5 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold",
@@ -1297,7 +1418,7 @@ function RadarDockedPane() {
 
       error && jsx("div", {
         className: "text-[11px] rounded border border-red-500/40 bg-red-500/10 text-red-300 px-2 py-1.5",
-        children: `Erro: ${error}`,
+        children: `${tr("errorPrefix")}: ${error}`,
       }),
 
       activeFlows.length > 0
@@ -1403,11 +1524,11 @@ function RadarDockedPane() {
                 children: [
                   waiting > 0 && jsx("span", {
                     className: "text-sky-300",
-                    children: `${waiting} fila`,
+                    children: `${waiting} ${tr("shortQueued")}`,
                   }),
                   (counts.blocked || 0) > 0 && jsx("span", {
                     className: "text-amber-300",
-                    children: `${counts.blocked} bloq`,
+                    children: `${counts.blocked} ${tr("shortBlocked")}`,
                   }),
                   jsx("span", {
                     className: "px-1.5 py-0.5 rounded-full text-[9px] uppercase font-semibold",
@@ -1427,13 +1548,13 @@ function RadarDockedPane() {
               children: [
                 jsx("div", {
                   className: "text-[10px] font-semibold uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af)",
-                  children: `Equipe (${members.length})`,
+                  children: `${tr("teamSection")} (${members.length})`,
                 }),
                 activeMembers.length > 0 && idleMembers.length > 0 && jsx("button", {
                   type: "button",
                   onClick: () => showIdleAtom.set(!showIdle),
                   className: "text-[10px] text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) cursor-pointer",
-                  children: showIdle ? `▾ Ocultar ociosos (${idleMembers.length})` : `▸ Ociosos (${idleMembers.length})`,
+                  children: showIdle ? `▾ ${tr("hideIdle")} (${idleMembers.length})` : `▸ ${tr("showIdle")} (${idleMembers.length})`,
                 }),
               ],
             }),
@@ -1463,7 +1584,7 @@ function RadarDockedPane() {
 
       data && data.collected_at && jsx("div", {
         className: "text-[10px] font-mono text-(--ui-text-tertiary,#9ca3af) text-right mt-auto pt-1",
-        children: `Atualizado ${fmtTs(data.collected_at)}`,
+        children: `${tr("updated")} ${fmtTs(data.collected_at)}`,
       }),
     ],
   });
@@ -1472,6 +1593,8 @@ function RadarDockedPane() {
 function RadarTitlebarToggle() {
   const visible = useValue(paneVisibleAtom);
   const data = useValue(liveDataAtom);
+  useValue(localeOverrideAtom);
+  useValue(appLocaleTickAtom);
   const summary = (data && data.summary) || {};
   const running = summary.counts ? (summary.counts.running || 0) : (summary.active_workers || 0);
   const blocked = summary.counts ? (summary.counts.blocked || 0) : 0;
@@ -1481,8 +1604,8 @@ function RadarTitlebarToggle() {
     type: "button",
     onClick: () => toggleDockedPane(),
     title: visible
-      ? "Ocultar painel Team Radar"
-      : "Mostrar painel Team Radar",
+      ? tr("hidePaneTip")
+      : tr("showPaneTip"),
     "aria-pressed": visible,
     className: `inline-flex items-center gap-1 h-6 px-1.5 rounded text-[11px] cursor-pointer transition-colors ${visible ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/35" : "text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) hover:bg-white/10 border border-transparent"}`,
     children: [
@@ -1498,13 +1621,15 @@ function RadarStatusChip() {
   const data = useValue(liveDataAtom);
   const visible = useValue(paneVisibleAtom);
   const dockMode = useValue(dockModeAtom);
+  useValue(localeOverrideAtom);
+  useValue(appLocaleTickAtom);
 
   const summary = (data && data.summary) || {};
   const running = summary.counts ? (summary.counts.running || 0) : (summary.active_workers || 0);
   const blocked = summary.counts ? (summary.counts.blocked || 0) : 0;
   const fallback = summary.fallback_count || 0;
   const label = data
-    ? `Radar ${running} exec${blocked ? ` · ${blocked} bloq` : ""}${fallback ? ` !${fallback}` : ""}`
+    ? `Radar ${running} ${tr("shortRun")}${blocked ? ` · ${blocked} ${tr("shortBlocked")}` : ""}${fallback ? ` !${fallback}` : ""}`
     : "Radar";
   const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : null;
 
@@ -1514,7 +1639,7 @@ function RadarStatusChip() {
       jsxs("button", {
         type: "button",
         onClick: () => host.navigate(ROUTE_PATH),
-        title: "Abrir Team Radar (página completa)",
+        title: tr("openFullPageTip"),
         className: "inline-flex items-center gap-1 px-1.5 text-[0.6875rem] text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) cursor-pointer",
         children: [
           dotColor && jsx("span", {
@@ -1526,9 +1651,9 @@ function RadarStatusChip() {
       jsx("button", {
         type: "button",
         onClick: () => toggleDockedPane(),
-        title: `${visible ? "Ocultar" : "Mostrar"} painel lateral Team Radar (modo atual: ${DOCK_MODE_LABELS[dockMode]})`,
+        title: `${visible ? tr("hideBtn") : tr("showBtn")} ${tr("sidePaneToggleTip")} (${tr("currentModeLabel")}: ${dockModeLabel(dockMode)})`,
         className: `px-1 text-[0.65rem] rounded border cursor-pointer ${visible ? "border-emerald-500/35 text-emerald-300 bg-emerald-500/10" : "border-white/10 text-(--ui-text-tertiary,#6b7280) opacity-75 hover:opacity-100"}`,
-        children: visible ? "◫ Ocultar" : "◫ Mostrar",
+        children: visible ? `◫ ${tr("hideBtn")}` : `◫ ${tr("showBtn")}`,
       }),
     ],
   });
@@ -1540,11 +1665,18 @@ export default {
   defaultEnabled: true,
   register(ctx) {
     _ctx = ctx;
+    let disposeLocaleWatch = null;
     try {
       if (ctx.i18n && typeof ctx.i18n.register === "function") {
         ctx.i18n.register(I18N_BUNDLES);
       }
+      if (ctx.i18n && typeof ctx.i18n.onLocaleChange === "function") {
+        disposeLocaleWatch = ctx.i18n.onLocaleChange(() => {
+          appLocaleTickAtom.set(appLocaleTickAtom.get() + 1);
+        });
+      }
     } catch { /* noop */ }
+    localeOverrideAtom.set(readStoredLocale(ctx));
     dockModeAtom.set(readStoredDockMode(ctx));
 
     const disposeBase = ctx.registerMany([
@@ -1580,7 +1712,7 @@ export default {
         id: "cmd-toggle-dock",
         area: "palette",
         data: {
-          label: "Team Radar: Mostrar / Ocultar painel lateral",
+          label: tr("cmdToggle"),
           run: () => toggleDockedPane(),
         },
       },
@@ -1588,7 +1720,7 @@ export default {
         id: "cmd-open",
         area: "palette",
         data: {
-          label: "Team Radar: Abrir página completa",
+          label: tr("cmdOpen"),
           run: () => host.navigate(ROUTE_PATH),
         },
       },
@@ -1596,7 +1728,7 @@ export default {
         id: "cmd-cycle-dock",
         area: "palette",
         data: {
-          label: "Team Radar: Alternar modo do painel (Auto / Fixo / Oculto)",
+          label: tr("cmdCycle"),
           run: () => cycleDockMode(),
         },
       },
@@ -1608,6 +1740,9 @@ export default {
     const cleanup = () => {
       stopSharedPolling();
       clearDockedPane();
+      if (typeof disposeLocaleWatch === "function") {
+        try { disposeLocaleWatch(); } catch { /* noop */ }
+      }
       if (typeof disposeBase === "function") {
         try { disposeBase(); } catch { /* noop */ }
       }

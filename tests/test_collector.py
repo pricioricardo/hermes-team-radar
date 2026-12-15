@@ -30,7 +30,7 @@ from hermes_team_radar.collector import (  # noqa: E402
     list_boards,
     resolve_board_paths,
 )
-from hermes_team_radar.commands import format_radar_text  # noqa: E402
+from hermes_team_radar.commands import format_radar_text, radar_command  # noqa: E402
 
 
 class TestTeamRadarCollector(unittest.TestCase):
@@ -236,6 +236,74 @@ class TestTeamRadarCollector(unittest.TestCase):
         plugin_js = (_ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")
         self.assertIn("TITLEBAR_AREAS.right", plugin_js)
         self.assertNotIn('area: "titleBar.tools.right"', plugin_js)
+
+    def test_rejects_path_traversal_and_unknown_board_slugs(self) -> None:
+        # Create a decoy kanban.db outside kanban/boards to verify traversal cannot reach it.
+        decoy_dir = self.home / "secret"
+        decoy_dir.mkdir(parents=True)
+        (decoy_dir / "kanban.db").write_bytes(b"SQLite format 3\x00")
+
+        for bad_slug in ("../../secret", "../secret", "/etc", "demo/../secret", "unknown-board"):
+            slug, db_path, logs_dir = resolve_board_paths(bad_slug, self.home)
+            self.assertEqual(slug, bad_slug)
+            self.assertIsNone(db_path)
+            self.assertIsNone(logs_dir)
+
+            res = collect_team_radar(board=bad_slug, hermes_home=self.home)
+            self.assertFalse(res["ok"])
+            self.assertIn("not found", res["error"])
+
+    def test_resolves_active_home_per_call_via_hermes_constants(self) -> None:
+        import types
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:
+            p1, p2 = Path(d1), Path(d2)
+            calls = [p1, p2]
+            fake_mod = types.ModuleType("hermes_constants")
+            fake_mod.get_hermes_home = lambda: calls.pop(0)  # type: ignore[attr-defined]
+            with mock.patch.dict(sys.modules, {"hermes_constants": fake_mod}):
+                self.assertEqual(get_hermes_home(), p1)
+                self.assertEqual(get_hermes_home(), p2)
+
+    def test_cli_defaults_to_english_and_supports_portuguese_locale(self) -> None:
+        import os
+        from unittest import mock
+
+        data = collect_team_radar(board="demo", hermes_home=self.home)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HERMES_TEAM_RADAR_LOCALE", None)
+            os.environ.pop("HERMES_LOCALE", None)
+            en_out = format_radar_text(data)
+            self.assertIn("Running now:", en_out)
+            self.assertIn("Model: FALLBACK fallback-grok (expected: primary-model)", en_out)
+            self.assertIn("Team:", en_out)
+            self.assertIn("Fallback alerts (last 24h):", en_out)
+            self.assertIn("Usage: /radar", radar_command("help"))
+
+            pt_out = format_radar_text(data, locale="pt")
+            self.assertIn("Em execução agora:", pt_out)
+            self.assertIn("Modelo: FALLBACK fallback-grok (esperado: primary-model)", pt_out)
+            self.assertIn("Equipe:", pt_out)
+            self.assertIn("Alertas de fallback (últimas 24h):", pt_out)
+            self.assertIn("Uso: /radar", radar_command("help lang=pt"))
+
+    def test_dashboard_uses_sdk_authed_fetch_and_english_default(self) -> None:
+        import re
+
+        dash_js = (_ROOT / "dashboard" / "dist" / "index.js").read_text(encoding="utf-8")
+        self.assertIn("SDK.fetchJSON", dash_js)
+        self.assertIsNone(re.search(r"(?<![A-Za-z0-9_.])fetch\s*\(", dash_js))
+        self.assertIn('title: "Team Radar"', dash_js)
+        self.assertIn('kpiWorking: "Working now"', dash_js)
+        self.assertIn('kpiWorking: "Trabalhando agora"', dash_js)
+
+    def test_desktop_plugin_defaults_to_english_with_portuguese_locale(self) -> None:
+        plugin_js = (_ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")
+        self.assertIn("I18N_BUNDLES.en[key]", plugin_js)
+        self.assertIn('cmdToggle: "Team Radar: Toggle side pane"', plugin_js)
+        self.assertIn('cmdToggle: "Team Radar: Mostrar / Ocultar painel lateral"', plugin_js)
+        self.assertNotIn("DOCK_MODE_LABELS", plugin_js)
 
 
 if __name__ == "__main__":

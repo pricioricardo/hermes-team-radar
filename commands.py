@@ -4,10 +4,92 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from datetime import datetime
 from typing import Any, Optional
 
 from .collector import collect_team_radar, list_boards
+
+_MESSAGES: dict[str, dict[str, str]] = {
+    "en": {
+        "unknown_error": "Unknown error",
+        "available_boards": " Available boards: {boards}",
+        "header": (
+            "Team Radar — board `{board}` | active: {active} | "
+            "ready: {ready} | todo: {todo} | blocked: {blocked} | done: {done}"
+        ),
+        "running_now": "Running now:",
+        "fallback_expected": "FALLBACK {model} (expected: {expected})",
+        "no_tool_calls": "no tool calls yet",
+        "no_pid": "no pid",
+        "dead": " (DEAD)",
+        "task_label": "Task",
+        "model_label": "Model",
+        "tools_label": "Tools",
+        "subagent_label": "Subagent",
+        "sub_active": "active",
+        "sub_done": "done",
+        "no_active_agents": "No agents running tasks right now.",
+        "team_header": "Team:",
+        "fallback_alerts": "Fallback alerts (last 24h):",
+        "live_tag": "LIVE",
+        "usage": (
+            "Usage: /radar [board] [json] [lang=en|pt] | /radar boards\n"
+            "Examples: /radar | /radar my-board | /radar my-board json | /radar lang=pt"
+        ),
+        "no_boards": "No Kanban boards found.",
+        "boards_prefix": "Boards: ",
+    },
+    "pt": {
+        "unknown_error": "Erro desconhecido",
+        "available_boards": " Boards disponíveis: {boards}",
+        "header": (
+            "Team Radar — board `{board}` | ativos: {active} | "
+            "ready: {ready} | todo: {todo} | blocked: {blocked} | done: {done}"
+        ),
+        "running_now": "Em execução agora:",
+        "fallback_expected": "FALLBACK {model} (esperado: {expected})",
+        "no_tool_calls": "sem tool calls ainda",
+        "no_pid": "sem pid",
+        "dead": " (MORTO)",
+        "task_label": "Task",
+        "model_label": "Modelo",
+        "tools_label": "Tools",
+        "subagent_label": "Subagente",
+        "sub_active": "ativo",
+        "sub_done": "fim",
+        "no_active_agents": "Nenhum agente executando task no momento.",
+        "team_header": "Equipe:",
+        "fallback_alerts": "Alertas de fallback (últimas 24h):",
+        "live_tag": "AO VIVO",
+        "usage": (
+            "Uso: /radar [board] [json] [lang=en|pt] | /radar boards\n"
+            "Exemplos: /radar | /radar my-board | /radar my-board json | /radar lang=pt"
+        ),
+        "no_boards": "Nenhum board Kanban encontrado.",
+        "boards_prefix": "Boards: ",
+    },
+}
+
+
+def resolve_locale(locale: Optional[str] = None) -> str:
+    """Resolve display locale: defaults to English (``en``), supports Portuguese (``pt``)."""
+    raw = (
+        locale
+        or os.environ.get("HERMES_TEAM_RADAR_LOCALE")
+        or os.environ.get("HERMES_LOCALE")
+        or "en"
+    )
+    normalized = str(raw).strip().lower()
+    if normalized.startswith("pt"):
+        return "pt"
+    return "en"
+
+
+def _t(locale: str, key: str, **kwargs: Any) -> str:
+    bundle = _MESSAGES.get(locale, _MESSAGES["en"])
+    template = bundle.get(key, _MESSAGES["en"][key])
+    return template.format(**kwargs) if kwargs else template
 
 
 def _fmt_duration(seconds: Optional[float]) -> str:
@@ -32,56 +114,68 @@ def _fmt_ts(ts: Optional[float]) -> str:
         return "?"
 
 
-def format_radar_text(data: dict[str, Any]) -> str:
+def format_radar_text(data: dict[str, Any], locale: Optional[str] = None) -> str:
+    loc = resolve_locale(locale)
     if not data.get("ok"):
         boards = [b["slug"] for b in data.get("boards", [])]
-        hint = f" Boards disponíveis: {', '.join(boards)}" if boards else ""
-        return f"[Team Radar] {data.get('error', 'Erro desconhecido')}.{hint}"
+        hint = _t(loc, "available_boards", boards=", ".join(boards)) if boards else ""
+        return f"[Team Radar] {data.get('error', _t(loc, 'unknown_error'))}.{hint}"
 
     board = data["board"]
     summary = data["summary"]
     counts = summary["counts"]
     lines: list[str] = [
-        f"Team Radar — board `{board}` | ativos: {summary['active_workers']} | "
-        f"ready: {counts.get('ready', 0)} | todo: {counts.get('todo', 0)} | "
-        f"blocked: {counts.get('blocked', 0)} | done: {counts.get('done', 0)}",
+        _t(
+            loc,
+            "header",
+            board=board,
+            active=summary["active_workers"],
+            ready=counts.get("ready", 0),
+            todo=counts.get("todo", 0),
+            blocked=counts.get("blocked", 0),
+            done=counts.get("done", 0),
+        ),
         "",
     ]
 
     flows = data.get("active_flows", [])
     if flows:
-        lines.append("Em execução agora:")
+        lines.append(_t(loc, "running_now"))
         for f in flows:
             model_badge = f.get("actual_model") or f.get("configured_model") or "?"
             status = f.get("model_status", "unknown")
             if status == "fallback":
                 expected = f.get("model_override") or f.get("configured_model") or "?"
-                model_str = f"FALLBACK {model_badge} (esperado: {expected})"
+                model_str = _t(loc, "fallback_expected", model=model_badge, expected=expected)
             elif status == "override":
                 model_str = f"{model_badge} [override]"
             else:
                 model_str = f"{model_badge} [{status}]"
             tools = [t["name"] for t in f.get("recent_tools", [])][:4]
-            tools_str = " -> ".join(reversed(tools)) if tools else "sem tool calls ainda"
-            pid_str = f"pid {f['worker_pid']}" if f.get("worker_pid") else "sem pid"
+            tools_str = " -> ".join(reversed(tools)) if tools else _t(loc, "no_tool_calls")
+            pid_str = f"pid {f['worker_pid']}" if f.get("worker_pid") else _t(loc, "no_pid")
             if f.get("pid_alive") is False:
-                pid_str += " (MORTO)"
+                pid_str += _t(loc, "dead")
             lines.append(
                 f"  [{f['profile']}] -> {f['task_id']} ({_fmt_duration(f.get('elapsed_seconds'))}, {pid_str})"
             )
-            lines.append(f"     Task: {f['task_title']}")
-            lines.append(f"     Modelo: {model_str} | Tools ({f.get('tool_call_count', 0)}): {tools_str}")
+            lines.append(f"     {_t(loc, 'task_label')}: {f['task_title']}")
+            lines.append(
+                f"     {_t(loc, 'model_label')}: {model_str} | "
+                f"{_t(loc, 'tools_label')} ({f.get('tool_call_count', 0)}): {tools_str}"
+            )
             for sub in f.get("subagents", []):
-                sub_state = "ativo" if sub.get("active") else "fim"
+                sub_state = _t(loc, "sub_active" if sub.get("active") else "sub_done")
                 lines.append(
-                    f"     Subagente ({sub_state}): {sub.get('model') or '?'} | tools={sub.get('tool_call_count', 0)}"
+                    f"     {_t(loc, 'subagent_label')} ({sub_state}): "
+                    f"{sub.get('model') or '?'} | tools={sub.get('tool_call_count', 0)}"
                 )
         lines.append("")
     else:
-        lines.append("Nenhum agente executando task no momento.")
+        lines.append(_t(loc, "no_active_agents"))
         lines.append("")
 
-    lines.append("Equipe:")
+    lines.append(_t(loc, "team_header"))
     for m in data.get("members", []):
         c = m["counts"]
         cfg_m = m.get("configured_model") or "?"
@@ -95,9 +189,9 @@ def format_radar_text(data: dict[str, Any]) -> str:
     alerts = data.get("fallback_alerts", [])
     if alerts:
         lines.append("")
-        lines.append("Alertas de fallback (últimas 24h):")
+        lines.append(_t(loc, "fallback_alerts"))
         for a in alerts[:6]:
-            tag = "AO VIVO" if a.get("live") else _fmt_ts(a.get("when"))
+            tag = _t(loc, "live_tag") if a.get("live") else _fmt_ts(a.get("when"))
             tid = f" ({a['task_id']})" if a.get("task_id") else ""
             lines.append(
                 f"  ! [{tag}] {a['profile']}{tid}: {a.get('expected_model')} -> {a.get('actual_model')}"
@@ -106,32 +200,63 @@ def format_radar_text(data: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def radar_command(raw_args: str = "", **_kwargs: Any) -> str:
+def _parse_slash_tokens(raw_args: str) -> tuple[Optional[str], bool, Optional[str], Optional[str]]:
+    """Parse slash args into ``(subcommand, as_json, board, locale)``."""
     tokens = (raw_args or "").strip().split()
-    if tokens and tokens[0] in ("help", "-h", "--help"):
-        return (
-            "Uso: /radar [board] [json] | /radar boards\n"
-            "Exemplos: /radar | /radar my-board | /radar my-board json"
-        )
-    if tokens and tokens[0] == "boards":
+    subcommand: Optional[str] = None
+    as_json = False
+    board: Optional[str] = None
+    locale: Optional[str] = None
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("help", "-h", "--help"):
+            subcommand = "help"
+        elif tok == "boards" and subcommand is None:
+            subcommand = "boards"
+        elif tok == "json":
+            as_json = True
+        elif tok.startswith((LangPrefix := ("lang=", "locale="))):
+            locale = tok.split("=", 1)[1]
+        elif tok in ("--lang", "--locale") and i + 1 < len(tokens):
+            i += 1
+            locale = tokens[i]
+        elif board is None:
+            board = tok
+        i += 1
+    return subcommand, as_json, board, locale
+
+
+def radar_command(raw_args: str = "", **_kwargs: Any) -> str:
+    subcommand, as_json, board, locale = _parse_slash_tokens(raw_args)
+    loc = resolve_locale(locale)
+    if subcommand == "help":
+        return _t(loc, "usage")
+    if subcommand == "boards":
         boards = list_boards()
         if not boards:
-            return "Nenhum board Kanban encontrado."
-        return "Boards: " + ", ".join(
+            return _t(loc, "no_boards")
+        return _t(loc, "boards_prefix") + ", ".join(
             f"{b['slug']}{'*' if b.get('is_current') else ''}" for b in boards
         )
-    as_json = "json" in tokens
-    board = next((t for t in tokens if t != "json"), None)
     data = collect_team_radar(board=board)
     if as_json:
         return json.dumps(data, indent=2, ensure_ascii=False)
-    return format_radar_text(data)
+    return format_radar_text(data, locale=loc)
 
 
 def setup_argparse(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--board", default=None, help="Slug do board Kanban (ex.: my-board)")
-    parser.add_argument("--json", action="store_true", help="Saída em JSON")
-    parser.add_argument("--boards", action="store_true", help="Listar boards disponíveis")
+    parser.add_argument("--board", default=None, help="Kanban board slug (e.g. my-board)")
+    parser.add_argument("--json", action="store_true", help="Output as JSON")
+    parser.add_argument("--boards", action="store_true", help="List available boards")
+    parser.add_argument(
+        "--locale",
+        "--lang",
+        dest="locale",
+        default=None,
+        choices=("en", "pt"),
+        help="Output language (default: en; options: en, pt)",
+    )
 
 
 def handle_cli(args: argparse.Namespace) -> int:
@@ -142,5 +267,5 @@ def handle_cli(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print(json.dumps(data, indent=2, ensure_ascii=False))
     else:
-        print(format_radar_text(data))
+        print(format_radar_text(data, locale=getattr(args, "locale", None)))
     return 0 if data.get("ok") else 1

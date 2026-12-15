@@ -16,17 +16,30 @@ from pathlib import Path
 from typing import Any, Optional
 
 try:
-    import yaml  # type: ignore
-except ImportError:  # pragma: no cover
-    yaml = None
+    from hermes_yaml import safe_load as _yaml_safe_load
+except ImportError:  # pragma: no cover — standalone fallback outside Hermes runtime
+    import yaml as _pyyaml  # type: ignore
+
+    _yaml_safe_load = _pyyaml.safe_load
 
 _SESSION_RE = re.compile(r"^Session:\s+(\S+)", re.MULTILINE)
+_BOARD_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _resolve_active_hermes_home() -> Path:
+    try:
+        from hermes_constants import get_hermes_home as _core_get_hermes_home
+
+        return Path(_core_get_hermes_home()).expanduser()
+    except ImportError:  # pragma: no cover — standalone fallback outside Hermes runtime
+        env = os.environ.get("HERMES_HOME")
+        return Path(env).expanduser() if env else Path.home() / ".hermes"
 
 
 def get_hermes_home() -> Path:
-    env = os.environ.get("HERMES_HOME")
-    base = Path(env).expanduser() if env else Path.home() / ".hermes"
-    # When invoked from a secondary profile's plugin host, HERMES_HOME points to
+    """Resolve the active Hermes home per call via ``hermes_constants.get_hermes_home()``."""
+    base = _resolve_active_hermes_home()
+    # When invoked from a secondary profile's plugin host, the active home points to
     # <root>/profiles/<name>. Kanban boards and sibling profiles live at <root>.
     has_local_kanban = (base / "kanban").exists() or (base / "kanban.db").exists()
     if not has_local_kanban and base.parent.name == "profiles":
@@ -72,6 +85,8 @@ def list_boards(hermes_home: Optional[Path] = None) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     if boards_dir.is_dir():
         for entry in sorted(boards_dir.iterdir(), key=lambda p: p.name):
+            if not _BOARD_SLUG_RE.match(entry.name):
+                continue
             db = entry / "kanban.db"
             if entry.is_dir() and db.is_file():
                 results.append({
@@ -101,22 +116,27 @@ def resolve_board_paths(
     under ``<root>/kanban/logs`` (and legacy installs may have ``<root>/kanban/kanban.db``),
     while named boards live at ``<root>/kanban/boards/<slug>/kanban.db`` with logs
     at ``<root>/kanban/boards/<slug>/logs``.
+
+    Board slugs are validated against discovered known boards before resolving paths.
     """
     home = hermes_home or get_hermes_home()
+    known_boards = list_boards(home)
+    known_by_slug = {b["slug"]: b for b in known_boards}
     slug = board or os.environ.get("HERMES_KANBAN_BOARD") or _read_current_board_slug(home)
     if slug:
-        candidate = home / "kanban" / "boards" / slug
-        if (candidate / "kanban.db").is_file():
-            return slug, candidate / "kanban.db", candidate / "logs"
-        if slug == "default":
-            if (home / "kanban.db").is_file():
-                return "default", home / "kanban.db", home / "kanban" / "logs"
-            if (home / "kanban" / "kanban.db").is_file():
-                return "default", home / "kanban" / "kanban.db", home / "kanban" / "logs"
-        return slug, None, None
-    boards = list_boards(home)
-    if boards:
-        chosen = next((b for b in boards if b.get("is_current")), boards[0])
+        if not isinstance(slug, str) or not _BOARD_SLUG_RE.match(slug):
+            return str(slug), None, None
+        entry = known_by_slug.get(slug)
+        if entry is None:
+            return slug, None, None
+        db_path = Path(entry["db_path"])
+        if entry["slug"] == "default" and db_path == home / "kanban.db":
+            logs_dir = home / "kanban" / "logs"
+        else:
+            logs_dir = db_path.parent / "logs"
+        return entry["slug"], db_path, logs_dir
+    if known_boards:
+        chosen = next((b for b in known_boards if b.get("is_current")), known_boards[0])
         db_path = Path(chosen["db_path"])
         if chosen["slug"] == "default" and db_path == home / "kanban.db":
             logs_dir = home / "kanban" / "logs"
@@ -142,10 +162,10 @@ def _read_profile_config(profile: str, hermes_home: Path) -> dict[str, Any]:
         "fallback_providers": [],
         "auxiliary": {},
     }
-    if not cfg_path.is_file() or yaml is None:
+    if not cfg_path.is_file():
         return out
     try:
-        data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        data = _yaml_safe_load(cfg_path.read_text(encoding="utf-8")) or {}
     except Exception:
         return out
     if not isinstance(data, dict):
