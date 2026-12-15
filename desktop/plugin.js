@@ -9,13 +9,17 @@ import {
   atom,
   host,
   PANES_AREA,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
   STATUSBAR_AREAS,
+  Tip,
   TITLEBAR_AREAS,
   useValue,
 } from "@hermes/plugin-sdk";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 
 const ID = "hermes-team-radar";
@@ -89,6 +93,10 @@ const I18N_BUNDLES = {
     cmdToggle: "Team Radar: Toggle side pane",
     cmdOpen: "Team Radar: Open full page",
     cmdCycle: "Team Radar: Cycle pane mode (Auto / Pinned / Hidden)",
+    openTeamRadar: "Open Team Radar",
+    sidePaneShowShort: "Show side pane",
+    sidePaneHideShort: "Hide side pane",
+    radarChipTip: "Team Radar — click for live summary",
   },
   pt: {
     auto: "Auto",
@@ -156,6 +164,10 @@ const I18N_BUNDLES = {
     cmdToggle: "Team Radar: Mostrar / Ocultar painel lateral",
     cmdOpen: "Team Radar: Abrir página completa",
     cmdCycle: "Team Radar: Alternar modo do painel (Auto / Fixo / Oculto)",
+    openTeamRadar: "Abrir Team Radar",
+    sidePaneShowShort: "Mostrar painel",
+    sidePaneHideShort: "Ocultar painel",
+    radarChipTip: "Team Radar — clique para ver resumo ao vivo",
   },
 };
 
@@ -222,7 +234,7 @@ function readStoredDockMode(ctx) {
       if (DOCK_MODES.includes(v)) return v;
     }
   } catch { /* noop */ }
-  return "auto";
+  return "hidden";
 }
 
 function writeStoredDockMode(ctx, mode) {
@@ -380,8 +392,8 @@ function syncDockedPane() {
         title: "Team Radar",
         data: {
           placement: "right",
-          dock: { pane: "workspace", pos: "right" },
           width: "300px",
+          collapsible: true,
         },
         render: () => jsx(RadarDockedPane, { ctx: _ctx }),
       });
@@ -1617,10 +1629,247 @@ function RadarTitlebarToggle() {
   });
 }
 
-function RadarStatusChip() {
+function RadarPopoverCard({ close }) {
+  const boards = useValue(boardsAtom);
+  const selectedBoard = useValue(selectedBoardAtom);
   const data = useValue(liveDataAtom);
+  const error = useValue(liveErrorAtom);
   const visible = useValue(paneVisibleAtom);
-  const dockMode = useValue(dockModeAtom);
+  const expandedBlockId = useValue(expandedBlockAtom);
+  const copiedId = useValue(copiedIdAtom);
+  useValue(localeOverrideAtom);
+  useValue(appLocaleTickAtom);
+
+  const summary = (data && data.summary) || {};
+  const taskCounts = summary.counts || {};
+  const activeFlows = (data && data.active_flows) || [];
+  const rawMembers = (data && data.members) || [];
+  const members = [...rawMembers].sort((a, b) => (STATE_ORDER[a.state] ?? 9) - (STATE_ORDER[b.state] ?? 9));
+  const blockedList = members.flatMap((m) => (m.blocked_tasks || []).map((bt) => ({ ...bt, profile: m.profile })));
+  const alerts = (data && data.fallback_alerts) || [];
+  const running = taskCounts.running ?? activeFlows.length;
+  const blocked = taskCounts.blocked || 0;
+  const queued = (taskCounts.ready || 0) + (taskCounts.todo || 0);
+  const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : "#6b7280";
+
+  return jsxs("div", {
+    "data-chip-card-body": "team-radar",
+    style: { display: "flex", flexDirection: "column", maxHeight: "min(70vh, 480px)" },
+    className: "text-(--ui-text-primary,#f3f4f6)",
+    children: [
+      jsxs("div", {
+        style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "9px 12px 6px", minWidth: 0 },
+        children: [
+          jsxs("div", {
+            className: "flex items-center gap-1.5 min-w-0",
+            children: [
+              jsx("span", {
+                style: { width: 7, height: 7, borderRadius: "9999px", background: dotColor, flexShrink: 0 },
+              }),
+              jsx("span", {
+                style: { fontSize: "0.625rem", fontWeight: 650, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--ui-text-tertiary)" },
+                children: "Team Radar",
+              }),
+              data && data.board && boards.length <= 1 && jsx("code", {
+                className: "text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-(--ui-text-tertiary,#9ca3af) truncate",
+                children: data.board,
+              }),
+            ],
+          }),
+          jsxs("div", {
+            className: "flex items-center gap-1 shrink-0",
+            children: [
+              boards.length > 1 && jsx("select", {
+                value: selectedBoard || (data && data.board) || "",
+                onChange: (e) => {
+                  selectedBoardAtom.set(e.target.value);
+                  pollLiveOnce(e.target.value);
+                },
+                className: "text-[10px] rounded border border-white/15 bg-black/25 px-1.5 py-0.5 max-w-[110px]",
+                children: boards.map((b) =>
+                  jsx("option", { value: b.slug, children: b.slug }, b.slug)
+                ),
+              }),
+              jsx("button", {
+                type: "button",
+                onClick: () => pollLiveOnce(),
+                title: tr("refreshNow"),
+                className: "text-[11px] px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/10 cursor-pointer",
+                children: "↻",
+              }),
+            ],
+          }),
+        ],
+      }),
+
+      jsxs("div", {
+        style: { padding: "0 12px 8px" },
+        className: "flex flex-wrap gap-1 text-[10px]",
+        children: [
+          jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-medium",
+            children: `${running} ${tr("shortRun")}`,
+          }),
+          blocked > 0 && jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 text-amber-300 font-medium",
+            children: `${blocked} ${tr("shortBlocked")}`,
+          }),
+          jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300",
+            children: `${queued} ${tr("shortQueued")}`,
+          }),
+          jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)",
+            children: `${taskCounts.done || 0} ${tr("shortDone")}`,
+          }),
+          (summary.fallback_count || alerts.length) > 0 && jsx("span", {
+            className: "px-1.5 py-0.5 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold",
+            children: `!${summary.fallback_count || alerts.length} fb`,
+          }),
+        ],
+      }),
+
+      jsxs("div", {
+        style: { display: "flex", flexDirection: "column", gap: 8, padding: "2px 12px 10px", overflowY: "auto", minHeight: 0 },
+        children: [
+          error && jsx("div", {
+            className: "text-[11px] rounded border border-red-500/40 bg-red-500/10 text-red-300 px-2 py-1.5",
+            children: `${tr("errorPrefix")}: ${error}`,
+          }),
+
+          activeFlows.length > 0
+            ? jsxs("section", {
+              className: "flex flex-col gap-1.5",
+              children: [
+                jsx("div", {
+                  className: "text-[10px] font-semibold uppercase tracking-wider text-emerald-400",
+                  children: `${tr("runningSection")} (${activeFlows.length})`,
+                }),
+                activeFlows.map((f) => jsx(DockedFlowCard, { flow: f }, `${f.profile}-${f.task_id}`)),
+              ],
+            })
+            : blockedList.length === 0 && jsx("div", {
+              className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.1)) bg-(--ui-surface-secondary,rgba(255,255,255,0.02)) px-2.5 py-3 text-center",
+              children: data ? tr("noActive") : tr("loading"),
+            }),
+
+          blockedList.length > 0 && jsxs("section", {
+            className: "flex flex-col gap-1.5",
+            children: [
+              jsx("div", {
+                className: "text-[10px] font-semibold uppercase tracking-wider text-amber-300",
+                children: `${tr("blockedSection")} (${blockedList.length})`,
+              }),
+              blockedList.slice(0, 5).map((bt) => {
+                const isOpen = expandedBlockId === bt.id;
+                return jsxs("div", {
+                  className: "rounded border border-amber-500/35 bg-amber-500/[0.06] p-2 flex flex-col gap-1.5",
+                  children: [
+                    jsxs("button", {
+                      type: "button",
+                      onClick: () => expandedBlockAtom.set(isOpen ? null : bt.id),
+                      className: "w-full text-left flex items-start justify-between gap-1.5 cursor-pointer",
+                      children: [
+                        jsxs("div", {
+                          className: "min-w-0 flex-1",
+                          children: [
+                            jsxs("div", {
+                              className: "flex items-center gap-1 text-[10px]",
+                              children: [
+                                jsx("span", { className: "font-semibold text-amber-300", children: bt.profile }),
+                                jsx("code", { className: "text-(--ui-text-tertiary,#9ca3af)", children: `#${bt.id}` }),
+                                bt.block_kind && jsx("span", { className: "px-1 rounded bg-amber-500/20 text-amber-200 text-[9px] uppercase", children: bt.block_kind }),
+                              ],
+                            }),
+                            jsx("div", { className: "text-[11px] font-medium leading-snug mt-0.5 break-words", children: bt.title || bt.id }),
+                          ],
+                        }),
+                        jsx("span", { className: "text-[10px] text-amber-300 shrink-0", children: isOpen ? "▾" : "▸" }),
+                      ],
+                    }),
+                    isOpen && jsxs("div", {
+                      className: "border-t border-amber-500/25 pt-1.5 flex flex-col gap-1.5 text-[10px]",
+                      children: [
+                        jsx("div", {
+                          className: "text-(--ui-text-secondary,#e5e7eb) leading-relaxed break-words",
+                          children: bt.block_reason || tr("noBlockReason"),
+                        }),
+                        jsx("div", {
+                          className: "flex justify-end",
+                          children: jsx("button", {
+                            type: "button",
+                            onClick: () => copyTextSafe(bt.id),
+                            className: "px-1.5 py-0.5 rounded border border-amber-500/35 text-amber-200 hover:bg-amber-500/15 cursor-pointer font-mono text-[10px]",
+                            children: copiedId === bt.id ? `✓ ${tr("copied")}` : `${tr("copyId")} #${bt.id}`,
+                          }),
+                        }),
+                      ],
+                    }),
+                  ],
+                }, bt.id);
+              }),
+            ],
+          }),
+
+          alerts.length > 0 && jsxs("section", {
+            className: "rounded border border-red-500/30 bg-red-500/[0.06] p-2 flex flex-col gap-1",
+            children: [
+              jsx("div", {
+                className: "text-[10px] font-semibold uppercase tracking-wider text-red-300",
+                children: `${tr("fallbacksSection")} (${alerts.length})`,
+              }),
+              alerts.slice(0, 3).map((sw, idx) =>
+                jsxs("div", {
+                  className: "text-[10px] flex items-center justify-between gap-1.5 truncate",
+                  children: [
+                    jsx("span", { className: "font-semibold truncate", children: sw.profile }),
+                    jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) font-mono truncate", children: `${sw.expected_model || "?"} → ${sw.actual_model || "?"}` }),
+                  ],
+                }, idx)
+              ),
+            ],
+          }),
+
+          data && data.collected_at && jsx("div", {
+            className: "text-[10px] font-mono text-(--ui-text-tertiary,#9ca3af) text-right",
+            children: `${tr("updated")} ${fmtTs(data.collected_at)}`,
+          }),
+        ],
+      }),
+
+      jsxs("div", {
+        style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, borderTop: "1px solid var(--ui-stroke-tertiary, rgba(255,255,255,0.1))", padding: "4px 6px" },
+        children: [
+          jsx("button", {
+            type: "button",
+            onClick: () => {
+              toggleDockedPane();
+              close();
+            },
+            className: "cursor-pointer rounded hover:bg-(--chrome-action-hover,rgba(255,255,255,0.08)) transition-colors",
+            style: { border: 0, background: "transparent", padding: "3px 8px", fontSize: "0.6875rem", color: "var(--ui-text-secondary, #d1d5db)" },
+            children: visible ? `◫ ${tr("sidePaneHideShort")}` : `◫ ${tr("sidePaneShowShort")}`,
+          }),
+          jsx("button", {
+            type: "button",
+            "data-card-link": "team-radar",
+            onClick: () => {
+              close();
+              host.navigate(ROUTE_PATH);
+            },
+            className: "cursor-pointer rounded hover:bg-(--chrome-action-hover,rgba(255,255,255,0.08)) transition-colors",
+            style: { border: 0, background: "transparent", padding: "3px 8px", fontSize: "0.6875rem", fontWeight: 600, color: "var(--ui-accent, #10b981)" },
+            children: `${tr("openTeamRadar")} →`,
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+function RadarStatusChip() {
+  const [open, setOpen] = useState(false);
+  const data = useValue(liveDataAtom);
   useValue(localeOverrideAtom);
   useValue(appLocaleTickAtom);
 
@@ -1633,28 +1882,46 @@ function RadarStatusChip() {
     : "Radar";
   const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : null;
 
-  return jsxs("div", {
-    className: "inline-flex items-center gap-0.5",
+  const chipButton = jsxs("button", {
+    type: "button",
+    style: { whiteSpace: "nowrap", flexShrink: 0 },
+    className: "inline-flex items-center gap-1 px-1.5 text-[0.6875rem] text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) cursor-pointer",
     children: [
-      jsxs("button", {
-        type: "button",
-        onClick: () => host.navigate(ROUTE_PATH),
-        title: tr("openFullPageTip"),
-        className: "inline-flex items-center gap-1 px-1.5 text-[0.6875rem] text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) cursor-pointer",
-        children: [
-          dotColor && jsx("span", {
-            style: { width: 6, height: 6, borderRadius: "9999px", background: dotColor, display: "inline-block" },
-          }),
-          label,
-        ],
+      dotColor && jsx("span", {
+        style: { width: 6, height: 6, borderRadius: "9999px", background: dotColor, display: "inline-block" },
       }),
-      jsx("button", {
-        type: "button",
-        onClick: () => toggleDockedPane(),
-        title: `${visible ? tr("hideBtn") : tr("showBtn")} ${tr("sidePaneToggleTip")} (${tr("currentModeLabel")}: ${dockModeLabel(dockMode)})`,
-        className: `px-1 text-[0.65rem] rounded border cursor-pointer ${visible ? "border-emerald-500/35 text-emerald-300 bg-emerald-500/10" : "border-white/10 text-(--ui-text-tertiary,#6b7280) opacity-75 hover:opacity-100"}`,
-        children: visible ? `◫ ${tr("hideBtn")}` : `◫ ${tr("showBtn")}`,
-      }),
+      label,
+    ],
+  });
+
+  const trigger = jsx(PopoverTrigger, { asChild: true, children: chipButton });
+
+  return jsxs(Popover, {
+    open,
+    onOpenChange: (next) => {
+      setOpen(next);
+      if (next) pollLiveOnce();
+    },
+    children: [
+      Tip
+        ? jsx(Tip, {
+          side: "top",
+          align: "end",
+          boundary: "viewport",
+          label: tr("radarChipTip"),
+          children: trigger,
+        }, "tip")
+        : trigger,
+      open
+        ? jsx(PopoverContent, {
+          side: "top",
+          align: "end",
+          sideOffset: 6,
+          "data-chip-card": "team-radar",
+          style: { width: 340, maxWidth: "calc(100vw - 16px)", padding: 0 },
+          children: jsx(RadarPopoverCard, { close: () => setOpen(false) }),
+        }, "card")
+        : null,
     ],
   });
 }
