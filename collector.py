@@ -7,11 +7,13 @@ mode (?mode=ro) with a short busy timeout so active workers are never blocked.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Optional
 
@@ -22,8 +24,13 @@ except ImportError:  # pragma: no cover — standalone fallback outside Hermes r
 
     _yaml_safe_load = _pyyaml.safe_load
 
-_SESSION_RE = re.compile(r"^Session:\s+(\S+)", re.MULTILINE)
+_SESSION_RE = re.compile(r"^(?:Session|session_id):[ \t]+(\S+)", re.MULTILINE)
 _BOARD_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_EVENT_KIND_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+_HISTORY_EVENT_LIMIT = 500
+_HISTORY_RUN_LIMIT = 200
+_SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,160}")
+_LOG_TAIL_BYTES = 65536
 
 
 def _resolve_active_hermes_home() -> Path:
@@ -53,7 +60,7 @@ def _connect_ro(db_path: Path) -> Optional[sqlite3.Connection]:
     if not db_path.is_file():
         return None
     try:
-        uri = f"file:{db_path.as_posix()}?mode=ro"
+        uri = f"{db_path.absolute().as_uri()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=1.0)
         conn.row_factory = sqlite3.Row
         return conn
@@ -151,6 +158,209 @@ def resolve_board_dir(board: Optional[str] = None, hermes_home: Optional[Path] =
     return slug, (db_path.parent if db_path is not None else None)
 
 
+def collect_history(board: Optional[str] = None, days: int = 7,
+                    hermes_home: Optional[Path] = None) -> dict[str, Any]:
+    """Return board events and cumulative usage for sessions started in the window."""
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
+        raise ValueError("days must be an integer from 1 to 30")
+    home = hermes_home or get_hermes_home()
+    slug, db_path, logs_dir = resolve_board_paths(board, home)
+    if db_path is None:
+        return {"ok": False, "board": slug, "error": "Kanban board not found"}
+    now = time.time()
+    cutoff = now - days * 86400
+    events: list[dict[str, Any]] = []
+    result = {"ok": True, "board": slug, "events": events, "usage": [], "partial": False}
+    conn = _connect_ro(db_path)
+    if conn is None:
+        return {**result, "partial": True}
+    with closing(conn):
+        deadline = time.monotonic() + 0.25
+        conn.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+        event_cols = _table_columns(conn, "task_events")
+        run_cols = _table_columns(conn, "task_runs")
+        linked = "run_id" in event_cols and {"id", "task_id", "profile"} <= run_cols
+        join = "LEFT JOIN task_runs r ON r.id = e.run_id AND r.task_id = e.task_id" if linked else ""
+        profile = "r.profile" if linked else "NULL"
+        result["partial"] = not linked
+        try:
+            rows = conn.execute(
+                f"SELECT e.created_at AS ts, {profile} AS profile, e.task_id, e.kind "
+                f"FROM task_events e {join} WHERE e.created_at BETWEEN ? AND ? "
+                "ORDER BY e.created_at DESC, e.id DESC LIMIT ?",
+                (cutoff, now, _HISTORY_EVENT_LIMIT + 1),
+            ).fetchall()
+            result["partial"] |= len(rows) > _HISTORY_EVENT_LIMIT
+            for row in rows[:_HISTORY_EVENT_LIMIT]:
+                if not isinstance(row["kind"], str) or not _EVENT_KIND_RE.fullmatch(row["kind"]):
+                    result["partial"] = True
+                    continue
+                events.append(dict(row))
+        except sqlite3.Error:
+            result["partial"] = True
+        runs, markers, partial = _history_run_refs(conn, cutoff, now, event_cols, run_cols)
+    result["usage"], usage_partial = _history_usage(home, logs_dir, runs, markers, cutoff, now)
+    result["partial"] |= partial or usage_partial
+    return result
+
+
+def _history_run_refs(conn, cutoff, now, event_cols, run_cols):
+    if not {"id", "task_id", "profile", "started_at"} <= run_cols:
+        return [], {}, True
+    ended = "ended_at" if "ended_at" in run_cols else "NULL"
+    outcome = "outcome" if "outcome" in run_cols else "NULL"
+    # Include attempts started before the window if a session could have started later.
+    overlap = " OR ended_at >= ? OR ended_at IS NULL" if ended == "ended_at" else ""
+    params = (now, cutoff, cutoff) if overlap else (now, cutoff)
+    try:
+        runs = conn.execute(
+            f"SELECT id, task_id, profile, started_at, {ended} AS ended_at, {outcome} AS outcome "
+            f"FROM task_runs WHERE started_at <= ? AND (started_at >= ?{overlap}) "
+            "ORDER BY started_at DESC, id DESC LIMIT ?",
+            (*params, _HISTORY_RUN_LIMIT + 1),
+        ).fetchall()
+    except sqlite3.Error:
+        return [], {}, True
+    partial = len(runs) > _HISTORY_RUN_LIMIT or ended == "NULL"
+    markers: dict[tuple[int, str], set[str]] = {}
+    if not {"run_id", "kind", "payload", "created_at", "task_id", "id"} <= event_cols:
+        partial = True
+    else:
+        try:
+            rows = conn.execute(
+                "SELECT run_id, task_id, substr(payload, 1, 4096) AS payload FROM task_events "
+                "WHERE kind = 'owner_admitted' AND created_at BETWEEN ? AND ? ORDER BY id DESC LIMIT ?",
+                (cutoff, now, _HISTORY_RUN_LIMIT + 1),
+            ).fetchall()
+            partial |= len(rows) > _HISTORY_RUN_LIMIT
+            for row in rows[:_HISTORY_RUN_LIMIT]:
+                sid = _marker_session_id(row["payload"])
+                if sid:
+                    markers.setdefault((row["run_id"], row["task_id"]), set()).add(sid)
+                else:
+                    partial = True
+        except sqlite3.Error:
+            partial = True
+    return runs[:_HISTORY_RUN_LIMIT], markers, partial
+
+
+def _marker_session_id(payload):
+    try:
+        sid = json.loads(payload).get("session_id")
+    except (AttributeError, ValueError, TypeError, RecursionError):
+        return None
+    return sid if isinstance(sid, str) and _SESSION_ID_RE.fullmatch(sid) else None
+
+
+def _session_ids_from_log(logs_dir: Optional[Path], task_id: str) -> tuple[list[str], bool]:
+    if logs_dir is None or not isinstance(task_id, str) or not _SESSION_ID_RE.fullmatch(task_id):
+        return [], True
+    path = logs_dir / f"{task_id}.log"
+    try:
+        if not path.is_file() or path.is_symlink():
+            return [], True
+        with path.open("rb") as log:
+            offset = max(0, log.seek(0, os.SEEK_END) - _LOG_TAIL_BYTES)
+            log.seek(offset)
+            text = log.read(_LOG_TAIL_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return [], True
+    if offset:
+        text = text.partition("\n")[2]
+    matches = list(dict.fromkeys(sid for sid in reversed(_SESSION_RE.findall(text)) if _SESSION_ID_RE.fullmatch(sid)))
+    return list(reversed(matches[:32])), bool(offset or len(matches) > 32)
+
+
+def _finite_number(value):
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def _history_usage(home, logs_dir, runs, markers, cutoff, now):
+    by_profile: dict[str, dict[str, list[Any]]] = {}
+    logs: dict[str, tuple[list[str], bool]] = {}
+    partial = False
+    for run in runs:
+        task_id, profile = run["task_id"], run["profile"]
+        if (not isinstance(profile, str) or not _BOARD_SLUG_RE.fullmatch(profile)
+                or not isinstance(task_id, str) or _finite_number(run["started_at"]) is None
+                or (run["ended_at"] is not None and _finite_number(run["ended_at"]) is None)):
+            partial |= run["outcome"] != "spawn_failed"
+            continue
+        sids = markers.get((run["id"], task_id))
+        if not sids:
+            if run["outcome"] == "spawn_failed":
+                continue
+            if task_id not in logs:
+                logs[task_id] = _session_ids_from_log(logs_dir, task_id)
+            sids, truncated = logs[task_id]
+            partial |= truncated or not sids
+        for sid in sorted(sids):
+            by_profile.setdefault(profile, {}).setdefault(sid, []).append(run)
+
+    usage: list[dict[str, Any]] = []
+    deadline = time.monotonic() + 1.0
+    metrics = ("model", "ended_at", "input_tokens", "output_tokens", "cache_read_tokens",
+               "cache_write_tokens", "estimated_cost_usd", "actual_cost_usd", "api_call_count")
+    for n, (profile, candidates) in enumerate(by_profile.items()):
+        if n >= 32 or time.monotonic() >= deadline:
+            partial = True
+            break
+        conn = _connect_ro(_profile_state_db(profile, home))
+        if conn is None:
+            partial = True
+            continue
+        with closing(conn):
+            conn.execute("PRAGMA busy_timeout=50")
+            conn.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+            cols = _table_columns(conn, "sessions")
+            if not {"id", "started_at"} <= cols:
+                partial = True
+                continue
+            partial |= not set(metrics) <= cols
+            select = ", ".join(col if col in cols else f"NULL AS {col}" for col in metrics)
+            sids = list(candidates)[:400]
+            partial |= len(candidates) > len(sids)
+            marks = ", ".join("?" for _ in sids)
+            source = "AND source = 'kanban'" if "source" in cols else ""
+            try:
+                rows = conn.execute(
+                    f"SELECT id, started_at, {select} FROM sessions WHERE id IN ({marks}) {source}", sids,
+                ).fetchall()
+            except sqlite3.Error:
+                partial = True
+                continue
+        matched_runs = set()
+        for row in rows:
+            ts = _finite_number(row["started_at"])
+            if ts is None:
+                partial = True
+                continue
+            # Legacy worker logs accumulate across attempts; use only sessions whose
+            # start lands in a matching run interval. Explicit owner markers win.
+            matching = [run for run in candidates[row["id"]] if
+                        row["id"] in markers.get((run["id"], run["task_id"]), ()) or
+                        (run["started_at"] <= ts and
+                         (run["ended_at"] is None or ts <= run["ended_at"] + 1))]
+            tasks = {run["task_id"] for run in matching}
+            if len(tasks) != 1:
+                partial |= len(tasks) > 1
+                continue
+            matched_runs.update(run["id"] for run in matching)
+            if not cutoff <= ts <= now:
+                continue
+            cache = sum(_finite_number(row[col]) or 0 for col in ("cache_read_tokens", "cache_write_tokens"))
+            tokens = cache + sum(_finite_number(row[col]) or 0 for col in ("input_tokens", "output_tokens"))
+            cost = _finite_number(row["actual_cost_usd"])
+            end = _finite_number(row["ended_at"])
+            usage.append(dict(ts=ts, profile=profile, task_id=next(iter(tasks)), model=row["model"],
+                              tokens=tokens, cost=cost if cost is not None else _finite_number(row["estimated_cost_usd"]),
+                              calls=_finite_number(row["api_call_count"]) or 0, cache=cache,
+                              duration=end - ts if end is not None and end >= ts else None))
+        partial |= any(run["id"] not in matched_runs for group in candidates.values() for run in group)
+    usage.sort(key=lambda row: row["ts"], reverse=True)
+    return usage[:_HISTORY_EVENT_LIMIT], partial or len(usage) > _HISTORY_EVENT_LIMIT
+
+
 def _read_profile_config(profile: str, hermes_home: Path) -> dict[str, Any]:
     if profile == "default":
         cfg_path = hermes_home / "config.yaml"
@@ -198,16 +408,7 @@ def _profile_state_db(profile: str, hermes_home: Path) -> Path:
 
 
 def _session_id_from_log(logs_dir: Optional[Path], task_id: str) -> Optional[str]:
-    if logs_dir is None:
-        return None
-    log_path = logs_dir / f"{task_id}.log"
-    if not log_path.is_file():
-        return None
-    try:
-        text = log_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    matches = _SESSION_RE.findall(text)
+    matches, _ = _session_ids_from_log(logs_dir, task_id)
     return matches[-1] if matches else None
 
 
@@ -235,6 +436,95 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
         return {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
     except sqlite3.Error:
         return set()
+
+
+def _optional_rows(conn, sql, params=()):
+    try:
+        return conn.execute(sql, params).fetchall()
+    except sqlite3.Error:
+        return []
+
+
+def _bounded_rows(conn, sql, params=()):
+    deadline = time.monotonic() + 0.05
+    conn.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
+    try:
+        return _optional_rows(conn, sql, params)
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
+def _call_signature(raw):
+    """Return only an in-memory comparison key for a single tool invocation."""
+    try:
+        calls = json.loads(raw)
+        if not isinstance(calls, list) or len(calls) != 1:
+            return None
+        call = calls[0].get("function", calls[0])
+        name = call["name"]
+        args = call["arguments"]
+        if isinstance(args, str):
+            args = json.loads(args)
+        if not isinstance(name, str) or not isinstance(args, dict):
+            return None
+        return name, json.dumps(args, sort_keys=True, separators=(",", ":"))
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        return None
+
+
+def _tool_failed(content):
+    if not isinstance(content, str):
+        return False
+    try:
+        result = json.loads(content)
+    except (ValueError, RecursionError):
+        return bool(re.match(r"^(error|exception|traceback)[: (]", content.lstrip(), re.IGNORECASE))
+    return isinstance(result, dict) and (
+        bool(result.get("error")) or result.get("success") is False or result.get("ok") is False
+        or (type(result.get("exit_code")) is int and result["exit_code"] != 0)
+    )
+
+
+def _recent_loop_reason(conn, sid, now):
+    cols = _table_columns(conn, "messages")
+    if not {"id", "session_id", "role", "tool_calls", "timestamp"} <= cols:
+        return None
+    active = "AND active = 1" if "active" in cols else ""
+    tool_name = "tool_name" if "tool_name" in cols else "NULL"
+    error_input = "CASE WHEN role = 'tool' THEN substr(content, 1, 4096) END" if "content" in cols else "NULL"
+    rows = _bounded_rows(conn,
+        "SELECT role, CASE WHEN length(tool_calls) <= 8192 THEN tool_calls END AS calls, "
+        f"{tool_name} AS tool, {error_input} AS error_input, tool_calls IS NOT NULL AS has_calls "
+        f"FROM messages WHERE session_id = ? {active} AND timestamp >= ? ORDER BY id DESC LIMIT 24",
+        (sid, now - 900),
+    )
+    error_tool = None
+    errors = 0
+    for row in rows:
+        if row["role"] == "assistant" and row["has_calls"]:
+            continue
+        if (row["role"] != "tool" or not row["tool"] or not _tool_failed(row["error_input"])
+                or (error_tool is not None and row["tool"] != error_tool)):
+            break
+        error_tool = row["tool"]
+        errors += 1
+        if errors >= 3:
+            return "error"
+    latest = None
+    repeats = 0
+    for row in rows:
+        if row["role"] == "tool":
+            continue
+        if row["role"] != "assistant":
+            break
+        signature = _call_signature(row["calls"])
+        if signature is None or (latest is not None and signature != latest):
+            break
+        latest = signature
+        repeats += 1
+        if repeats >= 3:
+            return "repeat"
+    return None
 
 
 def _extract_context_tokens(model_config_raw: Any) -> Optional[int]:
@@ -267,7 +557,7 @@ def _inspect_session(state_conn: sqlite3.Connection, session_id: str) -> dict[st
         "api_call_count", "model_config", "git_branch", "cwd",
     ]
     select_cols = [c for c in base_cols + opt_cols if c in cols]
-    if not select_cols:
+    if "id" not in cols:
         return {}
     row = state_conn.execute(
         f"SELECT {', '.join(select_cols)} FROM sessions WHERE id = ?",
@@ -276,12 +566,12 @@ def _inspect_session(state_conn: sqlite3.Connection, session_id: str) -> dict[st
     if not row:
         return {}
     r = dict(row)
-    msgs = state_conn.execute(
-        "SELECT role, tool_name, tool_calls, timestamp FROM messages "
+    msgs = _optional_rows(state_conn,
+        "SELECT role, tool_name, CASE WHEN length(tool_calls) <= 8192 THEN tool_calls END AS tool_calls, timestamp FROM messages "
         "WHERE session_id = ? AND (role = 'tool' OR tool_calls IS NOT NULL) "
         "ORDER BY id DESC LIMIT 12",
         (session_id,),
-    ).fetchall()
+    )
     recent_tools: list[dict[str, Any]] = []
     for m in msgs:
         if m["tool_name"]:
@@ -293,11 +583,11 @@ def _inspect_session(state_conn: sqlite3.Connection, session_id: str) -> dict[st
             break
 
     subagents: list[dict[str, Any]] = []
-    sub_rows = state_conn.execute(
+    sub_rows = _optional_rows(state_conn,
         "SELECT id, model, billing_provider, started_at, ended_at, tool_call_count, last_activity_description "
         "FROM sessions WHERE parent_session_id = ? ORDER BY started_at DESC LIMIT 6",
         (session_id,),
-    ).fetchall()
+    )
     for s in sub_rows:
         subagents.append({
             "session_id": s["id"],
@@ -351,15 +641,15 @@ def _find_recent_kanban_session(
 ) -> Optional[str]:
     excluded = exclude_ids or set()
     if started_at is not None:
-        rows = state_conn.execute(
+        rows = _optional_rows(state_conn,
             "SELECT id FROM sessions WHERE source = 'kanban' "
             "ORDER BY ABS(started_at - ?) ASC LIMIT 10",
             (float(started_at),),
-        ).fetchall()
+        )
     else:
-        rows = state_conn.execute(
+        rows = _optional_rows(state_conn,
             "SELECT id FROM sessions WHERE source = 'kanban' ORDER BY started_at DESC LIMIT 10"
-        ).fetchall()
+        )
     for row in rows:
         sid = str(row["id"])
         if sid not in excluded:
@@ -376,6 +666,25 @@ def _classify_model_status(configured: Optional[str], override: Optional[str], a
     if actual == expected:
         return "override" if override else "primary"
     return "fallback"
+
+
+def _has_spawn_failure_streak(task, recent_runs, now):
+    current_run = task.get("current_run_id")
+    if current_run is None:
+        return False
+    streak = 0
+    # recent_runs is ordered newest first and already capped by the live query.
+    for run in recent_runs:
+        if run["task_id"] != task["id"] or run["id"] >= current_run:
+            continue
+        ended = _finite_number(run.get("ended_at"))
+        if (run["outcome"] != "spawn_failed" or run["profile"] != task["assignee"]
+                or ended is None or not now - 1800 <= ended <= now):
+            return False
+        streak += 1
+        if streak >= 3:
+            return True
+    return False
 
 
 def _pid_alive_windows(pid: int) -> Optional[bool]:
@@ -460,12 +769,19 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
         ).fetchall()]
         runs_by_id = {
             r["id"]: dict(r)
-            for r in kconn.execute(
-                "SELECT id, task_id, profile, status, worker_pid, started_at, ended_at, "
-                "last_heartbeat_at, outcome FROM task_runs ORDER BY id DESC LIMIT 200"
-            ).fetchall()
+            for r in _optional_rows(kconn,
+                "SELECT id, task_id, profile, ended_at, outcome FROM task_runs ORDER BY id DESC LIMIT 200"
+            )
         }
-        links = [dict(r) for r in kconn.execute("SELECT parent_id, child_id FROM task_links").fetchall()]
+        links = _optional_rows(kconn, "SELECT parent_id, child_id FROM task_links")
+        live_session_ids: dict[tuple[str, int], str] = {}
+        for row in _bounded_rows(kconn,
+            "SELECT task_id, run_id, substr(payload, 1, 4096) AS payload FROM task_events "
+            "WHERE kind = 'owner_admitted' ORDER BY id DESC LIMIT 200"
+        ):
+            sid = _marker_session_id(row["payload"])
+            if sid:
+                live_session_ids.setdefault((row["task_id"], row["run_id"]), sid)
         block_reasons: dict[str, str] = {}
         try:
             for ev in kconn.execute(
@@ -505,6 +821,9 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
         fallback_alerts: list[dict[str, Any]] = []
 
         for profile in sorted(assignees_set):
+            # Task and run rows are data, not trusted filesystem paths.
+            if not _BOARD_SLUG_RE.fullmatch(profile):
+                continue
             cfg = _read_profile_config(profile, home)
             sconn = _connect_ro(_profile_state_db(profile, home))
             state_conns[profile] = sconn
@@ -521,7 +840,8 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                 used_sids: set[str] = set()
                 for rt in running_tasks:
                     sess: dict[str, Any] = {}
-                    sid = _session_id_from_log(logs_dir, rt["id"])
+                    sid = live_session_ids.get((rt["id"], rt.get("current_run_id"))) or _session_id_from_log(logs_dir, rt["id"])
+                    linked = sid is not None
                     if sconn is not None:
                         if not sid:
                             sid = _find_recent_kanban_session(sconn, rt.get("started_at"), exclude_ids=used_sids)
@@ -544,6 +864,20 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                     ctx_tok = sess.get("context_tokens")
                     stalled = (pid_alive is False) or (hb_age is not None and hb_age >= 180.0)
                     high_burn = (tot_tok >= 2_000_000) or (ctx_tok is not None and ctx_tok >= 160_000)
+                    loop_reason = None
+                    if (linked and sconn is not None and sid and sess.get("started_at") is not None
+                            and sess.get("ended_at") is None and rt.get("started_at") is not None
+                            and sess["started_at"] >= rt["started_at"]):
+                        loop_reason = _recent_loop_reason(sconn, sid, now)
+                        # Session totals, not a polling-rate estimate. Require both
+                        # spend and repeated API calls with almost no visible output.
+                        if (loop_reason is None and now - sess["started_at"] >= 60
+                                and sess["input_tokens"] >= 500_000 and sess["api_call_count"] >= 8
+                                and sess["output_tokens"] <= 256 and sess["tool_call_count"] == 0
+                                and not sess["recent_tools"]):
+                            loop_reason = "burn"
+                    if loop_reason is None and _has_spawn_failure_streak(rt, runs_by_id.values(), now):
+                        loop_reason = "restarts"
                     flow = {
                         "profile": profile,
                         "task_id": rt["id"],
@@ -555,6 +889,7 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                         "heartbeat_age_seconds": hb_age,
                         "stalled": stalled,
                         "high_burn": high_burn,
+                        "loop_reason": loop_reason,
                         "configured_model": cfg["configured_model"],
                         "configured_provider": cfg["configured_provider"],
                         "model_override": rt.get("model_override"),
@@ -598,11 +933,11 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
             # Check recent kanban sessions for silent fallbacks (last 24h)
             if sconn is not None:
                 cutoff = now - 86400
-                fb_rows = sconn.execute(
+                fb_rows = _optional_rows(sconn,
                     "SELECT id, model, started_at FROM sessions "
                     "WHERE source = 'kanban' AND started_at >= ? ORDER BY started_at DESC LIMIT 10",
                     (cutoff,),
-                ).fetchall()
+                )
                 for row in fb_rows:
                     m = row["model"]
                     if cfg["configured_model"] and m and m != cfg["configured_model"]:

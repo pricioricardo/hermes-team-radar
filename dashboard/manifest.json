@@ -3,7 +3,7 @@
   "label": "Team Radar",
   "description": "Live team diagram: active agents, real vs. configured/fallback models, subagents, and recent tools.",
   "icon": "Activity",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "tab": {
     "path": "/team-radar",
     "position": "after:kanban"

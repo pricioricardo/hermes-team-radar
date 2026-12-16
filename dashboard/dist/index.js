@@ -10,6 +10,8 @@
 
   const I18N = {
     en: {
+      board: "Board", running: "Running", failure: "Unable to load data. Check the server connection.",
+      states: { working: "Working", ready: "Ready", idle: "Idle", blocked: "Blocked" },
       title: "Team Radar",
       updatedAt: function (t, auto) {
         return "Updated at " + t + (auto ? " · auto (3s)" : " · paused");
@@ -51,36 +53,38 @@
     },
     pt: {
       title: "Team Radar",
+      board: "Quadro", running: "Em execução", failure: "Não foi possível carregar os dados. Verifique a conexão com o servidor.",
+      states: { working: "Em execução", ready: "Pronto", idle: "Ocioso", blocked: "Bloqueado" },
       updatedAt: function (t, auto) {
         return "Atualizado às " + t + (auto ? " · auto (3s)" : " · pausado");
       },
-      loadingTelemetry: "Carregando telemetria read-only...",
+      loadingTelemetry: "Carregando telemetria em modo somente leitura...",
       currentSuffix: " (atual)",
-      liveOn: "Ao vivo: ON",
-      liveOff: "Ao vivo: OFF",
+      liveOn: "Ao vivo: ligado",
+      liveOff: "Ao vivo: desligado",
       refresh: "Atualizar",
       errorPrefix: "Erro: ",
-      loadingBoard: "Carregando dados do board...",
-      boardNotFound: "Board não encontrado",
+      loadingBoard: "Carregando dados do quadro...",
+      boardNotFound: "Quadro não encontrado",
       kpiWorking: "Trabalhando agora",
-      kpiReady: "Ready",
-      kpiTodo: "Todo",
-      kpiBlocked: "Blocked",
-      kpiDone: "Done",
+      kpiReady: "Prontas",
+      kpiTodo: "A fazer",
+      kpiBlocked: "Bloqueadas",
+      kpiDone: "Concluídas",
       kpiFallbacks: "Fallbacks (24h)",
-      liveFlowTitle: "Fluxo ao vivo (Agente → Task → Modelo Real → Ferramentas)",
-      noActiveAgents: "Nenhum agente executando task neste momento.",
+      liveFlowTitle: "Fluxo ao vivo (Agente → Tarefa → Modelo Real → Ferramentas)",
+      noActiveAgents: "Nenhum agente executando tarefas neste momento.",
       nodeAgent: "AGENTE",
       noPid: "sem pid",
       deadSuffix: " (MORTO)",
-      heartbeatAgo: function (d) { return "heartbeat há " + d; },
-      noHeartbeat: "sem heartbeat",
+      heartbeatAgo: function (d) { return "último sinal há " + d; },
+      noHeartbeat: "sem sinal de atividade",
       nodeFallback: "FALLBACK ATIVO",
-      nodeOverride: "MODELO OVERRIDE",
+      nodeOverride: "MODELO DA TAREFA",
       nodePrimary: "MODELO PRIMÁRIO",
       expectedPrefix: "esperado: ",
       nodeTools: function (n) { return "FERRAMENTAS (" + n + ")"; },
-      waitingTools: "aguardando tool calls...",
+      waitingTools: "aguardando chamadas de ferramentas...",
       subagentsLabel: "Subagentes:",
       membersTitle: function (n) { return "Membros da equipe (" + n + ")"; },
       primaryLabel: "Primário: ",
@@ -119,10 +123,10 @@
     return hr + "h " + (m % 60) + "m";
   }
 
-  function fmtTime(ts) {
+  function fmtTime(ts, locale) {
     if (!ts) return "?";
     try {
-      return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      return new Date(ts * 1000).toLocaleTimeString(locale === "pt" ? "pt-BR" : "en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     } catch (e) {
       return "?";
     }
@@ -204,13 +208,13 @@
           h("h1", { className: "tr-title" }, t.title),
           h("p", { className: "tr-sub" },
             data && data.collected_at
-              ? t.updatedAt(fmtTime(data.collected_at), autoRefresh)
+              ? t.updatedAt(fmtTime(data.collected_at, locale), autoRefresh)
               : t.loadingTelemetry
           )
         ),
         h("div", { className: "tr-controls" },
           boards.length > 0 && h("select", {
-            className: "tr-select",
+            className: "tr-select", "aria-label": t.board,
             value: board || (data && data.board) || "",
             onChange: function (e) { setBoard(e.target.value); }
           }, boards.map(function (b) {
@@ -235,10 +239,10 @@
         )
       ),
 
-      error && h("div", { className: "tr-alert tr-alert-err" }, t.errorPrefix + error),
+      error && h("div", { className: "tr-alert tr-alert-err" }, t.errorPrefix + t.failure),
       loading && !data && h("div", { className: "tr-empty" }, t.loadingBoard),
 
-      data && !data.ok && h("div", { className: "tr-alert tr-alert-warn" }, data.error || t.boardNotFound),
+      data && !data.ok && h("div", { className: "tr-alert tr-alert-warn" }, t.boardNotFound),
 
       data && data.ok && h("div", { className: "tr-kpis" },
         h("div", { className: "tr-kpi tr-kpi-live" }, h("span", { className: "tr-kpi-n" }, summary.active_workers || 0), h("span", { className: "tr-kpi-l" }, t.kpiWorking)),
@@ -292,7 +296,7 @@
                   h("span", { className: "tr-sub-label" }, t.subagentsLabel),
                   f.subagents.map(function (sub) {
                     return h("span", { key: sub.session_id, className: "tr-sub-chip " + (sub.active ? "tr-sub-active" : "") },
-                      (sub.active ? "● " : "○ ") + (sub.model || "?") + " (" + sub.tool_call_count + " tools)"
+                      (sub.active ? "● " : "○ ") + (sub.model || "?") + " (" + sub.tool_call_count + (locale === "pt" ? " chamadas)" : " tools)")
                     );
                   })
                 )
@@ -307,7 +311,7 @@
           return h("div", { key: m.profile, className: "tr-member tr-state-" + m.state },
             h("div", { className: "tr-member-top" },
               h("strong", null, m.profile),
-              h("span", { className: "tr-badge tr-badge-" + m.state }, m.state)
+              h("span", { className: "tr-badge tr-badge-" + m.state }, t.states[m.state] || "—")
             ),
             h("div", { className: "tr-member-line" }, t.primaryLabel, h("code", null, m.configured_model || "?")),
             auxKeys.length > 0 && h("div", { className: "tr-member-line" },
@@ -315,7 +319,7 @@
               auxKeys.map(function (k) { return k + "=" + (m.auxiliary[k].model || "?"); }).join(", ")
             ),
             h("div", { className: "tr-member-counts" },
-              "run " + m.counts.running + " · ready " + m.counts.ready + " · todo " + m.counts.todo + " · blocked " + m.counts.blocked
+              t.running + " " + m.counts.running + " · " + t.kpiReady + " " + m.counts.ready + " · " + t.kpiTodo + " " + m.counts.todo + " · " + t.kpiBlocked + " " + m.counts.blocked
             )
           );
         }))
@@ -325,7 +329,7 @@
         h("h2", { className: "tr-h2" }, t.fallbackAlertsTitle),
         h("div", { className: "tr-alerts-list" }, alerts.map(function (a, i) {
           return h("div", { key: i, className: "tr-alert-item" },
-            h("span", { className: "tr-badge " + (a.live ? "tr-badge-fb" : "tr-badge-idle") }, a.live ? t.liveBadge : fmtTime(a.when)),
+            h("span", { className: "tr-badge " + (a.live ? "tr-badge-fb" : "tr-badge-idle") }, a.live ? t.liveBadge : fmtTime(a.when, locale)),
             h("strong", null, a.profile + (a.task_id ? " (" + a.task_id + ")" : "")),
             h("span", null, (a.expected_model || "?") + " → " + (a.actual_model || "?"))
           );

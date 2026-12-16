@@ -19,7 +19,7 @@ import {
   TITLEBAR_AREAS,
   useValue,
 } from "@hermes/plugin-sdk";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { jsx, jsxs } from "react/jsx-runtime";
 
 const ID = "hermes-team-radar";
@@ -37,6 +37,7 @@ const I18N_BUNDLES = {
     agentsSection: "Agents",
     fallbacksSection: "Fallbacks",
     fallbacks24hTitle: "Fallback / model switch alerts (24h)",
+    liveBadge: "LIVE",
     noActive: "No active Kanban workers.",
     noBoardData: "No Kanban board data found.",
     loading: "Loading Team Radar…",
@@ -106,8 +107,9 @@ const I18N_BUNDLES = {
     blockedSection: "Bloqueadas",
     teamSection: "Equipe",
     agentsSection: "Agentes",
-    fallbacksSection: "Fallbacks",
-    fallbacks24hTitle: "Alertas de fallback / troca de modelo (24h)",
+    fallbacksSection: "Trocas de modelo",
+    fallbacks24hTitle: "Alertas de troca de modelo (24h)",
+    liveBadge: "AO VIVO",
     noActive: "Nenhum agente Kanban em execução.",
     noBoardData: "Nenhum dado de board Kanban encontrado.",
     loading: "Carregando Team Radar…",
@@ -125,7 +127,7 @@ const I18N_BUNDLES = {
     subagents: "Subagentes",
     active: "ativo",
     activePlural: "ativos",
-    done: "fim",
+    done: "concluído",
     stalled: "TRAVADO",
     highBurn: "ALTO CONSUMO",
     copyId: "Copiar ID",
@@ -147,13 +149,13 @@ const I18N_BUNDLES = {
     kpiRunning: "Em execução",
     kpiBlocked: "Bloqueadas",
     kpiReady: "Prontas",
-    kpiTodo: "Todo",
+    kpiTodo: "A fazer",
     kpiDone: "Concluídas",
     shortRun: "exec",
     shortBlocked: "bloq",
     shortReady: "Prontas",
     shortQueued: "fila",
-    shortDone: "done",
+    shortDone: "feitas",
     errorPrefix: "Erro",
     openFullPageTip: "Abrir página completa do Team Radar",
     hidePaneTip: "Ocultar painel Team Radar",
@@ -171,13 +173,27 @@ const I18N_BUNDLES = {
   },
 };
 
+const REGISTERED_I18N_BUNDLES = {
+  en: I18N_BUNDLES.en,
+  pt: I18N_BUNDLES.pt,
+  "pt-br": I18N_BUNDLES.pt,
+};
+
 const localeOverrideAtom = atom(null);
 const appLocaleTickAtom = atom(0);
+
+function normalizeLocale(v) {
+  if (typeof v !== "string") return null;
+  const lower = v.toLowerCase();
+  if (lower === "en" || lower.startsWith("en-")) return "en";
+  if (lower === "pt" || lower.startsWith("pt-")) return "pt";
+  return null;
+}
 
 function readStoredLocale(ctx) {
   try {
     if (ctx && ctx.storage && typeof ctx.storage.get === "function") {
-      const v = ctx.storage.get("locale", null);
+      const v = normalizeLocale(ctx.storage.get("locale", null));
       if (v === "en" || v === "pt") return v;
     }
   } catch { /* noop */ }
@@ -193,11 +209,20 @@ function writeStoredLocale(ctx, loc) {
 }
 
 function activeLocale() {
-  const override = localeOverrideAtom.get();
-  if (override === "en" || override === "pt") return override;
+  const override = normalizeLocale(localeOverrideAtom.get());
+  if (override) return override;
   try {
-    if (_ctx && _ctx.i18n && typeof _ctx.i18n.locale === "string") {
-      return _ctx.i18n.locale.toLowerCase().startsWith("pt") ? "pt" : "en";
+    if (_ctx && _ctx.i18n) {
+      let raw = null;
+      if (typeof _ctx.i18n.locale === "string") raw = _ctx.i18n.locale;
+      else if (typeof _ctx.i18n.getLocale === "function") raw = _ctx.i18n.getLocale();
+      else if (typeof _ctx.i18n.current === "string") raw = _ctx.i18n.current;
+      const loc = normalizeLocale(raw);
+      if (loc) return loc;
+      if (typeof _ctx.i18n.t === "function") {
+        const probe = _ctx.i18n.t("runningTasks");
+        if (probe === I18N_BUNDLES.pt.runningTasks) return "pt";
+      }
     }
   } catch { /* noop */ }
   return "en";
@@ -210,17 +235,9 @@ function togglePluginLocale() {
 }
 
 function tr(key) {
-  const override = localeOverrideAtom.get();
-  if (override === "en" || override === "pt") {
-    return (I18N_BUNDLES[override] && I18N_BUNDLES[override][key]) || I18N_BUNDLES.en[key] || key;
-  }
-  try {
-    if (_ctx && _ctx.i18n && typeof _ctx.i18n.t === "function") {
-      const out = _ctx.i18n.t(key);
-      if (out && out !== key) return out;
-    }
-  } catch { /* noop */ }
-  return I18N_BUNDLES.en[key] || key;
+  const loc = activeLocale();
+  return (I18N_BUNDLES[loc] && I18N_BUNDLES[loc][key]) ||
+    I18N_BUNDLES.en[key] || key;
 }
 
 function dockModeLabel(mode) {
@@ -245,7 +262,7 @@ function writeStoredDockMode(ctx, mode) {
   } catch { /* noop */ }
 }
 
-const dockModeAtom = atom("auto");
+const dockModeAtom = atom("hidden");
 const paneVisibleAtom = atom(false);
 const showIdleAtom = atom(false);
 const expandedBlockAtom = atom(null);
@@ -259,11 +276,6 @@ let _ctx = null;
 let _paneDisposer = null;
 let _pollDisposer = null;
 let _pollInFlight = false;
-let _seenAlertKeys = new Set();
-let _seenBlockedKeys = new Set();
-let _seenStallKeys = new Set();
-let _seenBurnKeys = new Set();
-let _hasInitialSnapshot = false;
 
 function copyTextSafe(text) {
   try {
@@ -300,63 +312,22 @@ function notifyOsSafe(title, body) {
   } catch { /* noop */ }
 }
 
-function emitTransitionAlerts(res) {
-  if (!res || !res.ok) return;
-  const alerts = Array.isArray(res.fallback_alerts) ? res.fallback_alerts : [];
-  const members = Array.isArray(res.members) ? res.members : [];
-  const flows = Array.isArray(res.active_flows) ? res.active_flows : [];
-  const currentAlertKeys = new Set();
-  const currentBlockedKeys = new Set();
-  const currentStallKeys = new Set();
-  const currentBurnKeys = new Set();
+function tx(en, pt) { return activeLocale() === "pt" ? pt : en; }
 
-  for (const sw of alerts) {
-    const key = `${sw.profile}:${sw.task_id || ""}:${sw.actual_model || ""}`;
-    currentAlertKeys.add(key);
-    if (_hasInitialSnapshot && !_seenAlertKeys.has(key)) {
-      const msg = `${sw.expected_model || "?"} → ${sw.actual_model || "?"}${sw.actual_provider ? ` (${sw.actual_provider})` : ""}`;
-      notifyOsSafe(`Team Radar · Fallback (${sw.profile})`, msg);
-      petSaySafe(`Fallback ${sw.profile}: ${sw.actual_model || "?"}`, "wait");
-    }
-  }
-
-  for (const f of flows) {
-    if (f.stalled) {
-      const key = `${f.profile}:${f.task_id}`;
-      currentStallKeys.add(key);
-      if (_hasInitialSnapshot && !_seenStallKeys.has(key)) {
-        notifyOsSafe(`Team Radar · ${f.profile} stalled`, `#${f.task_id} (${f.task_title || ""})`);
-        petSaySafe(`${f.profile} stalled on #${f.task_id}`, "error");
-      }
-    }
-    if (f.high_burn) {
-      const key = `${f.profile}:${f.task_id}`;
-      currentBurnKeys.add(key);
-      if (_hasInitialSnapshot && !_seenBurnKeys.has(key)) {
-        notifyOsSafe(`Team Radar · High token burn (${f.profile})`, `#${f.task_id}: ${fmtTokens(f.total_tokens || 0)} tokens`);
-      }
-    }
-  }
-
-  for (const m of members) {
-    if (m.state === "blocked" || ((m.counts && m.counts.blocked) || 0) > 0) {
-      const key = `${m.profile}:${(m.counts && m.counts.blocked) || 1}`;
-      currentBlockedKeys.add(key);
-      if (_hasInitialSnapshot && !_seenBlockedKeys.has(key)) {
-        notifyOsSafe(
-          `Team Radar · ${m.profile} blocked`,
-          `Board ${res.board || "kanban"}: ${(m.counts && m.counts.blocked) || 1} blocked task(s).`
-        );
-        petSaySafe(`${m.profile} blocked on ${res.board || "kanban"}`, "wait");
-      }
-    }
-  }
-
-  _seenAlertKeys = currentAlertKeys;
-  _seenBlockedKeys = currentBlockedKeys;
-  _seenStallKeys = currentStallKeys;
-  _seenBurnKeys = currentBurnKeys;
-  _hasInitialSnapshot = true;
+function health(data, error = null) {
+  const flows = data?.active_flows || [];
+  const state = (level, label, color = "var(--ui-text-secondary)") => ({ level, label, color });
+  const warning = "var(--ui-warning, darkorange)";
+  if (error || (data && !data.ok)) return state("offline", tx("Offline", "Sem conexão"));
+  if (!data) return state("loading", tr("loading"));
+  if (flows.some(f => f.pid_alive === false || f.loop_reason === "restarts"))
+    return state("critical", tx("Critical", "Crítico"), "var(--ui-error, crimson)");
+  if (data.summary?.counts?.blocked || flows.some(f => f.stalled || f.loop_reason))
+    return state("degraded", tx("Degraded", "Degradado"), warning);
+  if (flows.some(f => f.high_burn || f.model_status === "fallback") || data.fallback_alerts?.some(a => a.live))
+    return state("attention", tx("Attention", "Atenção"), warning);
+  if (hasActiveKanbanWork(data)) return state("healthy", tx("Healthy", "Normal"), "var(--ui-success, seagreen)");
+  return state("idle", tx("Idle", "Ocioso"));
 }
 
 function hasActiveKanbanWork(data) {
@@ -430,24 +401,55 @@ function cycleDockMode() {
   setDockMode(next);
 }
 
-async function pollLiveOnce(boardOverride) {
-  if (!_ctx || _pollInFlight) return;
+const lastGoodAtom = atom(0);
+let _pollAgain = false;
+function switchBoard(board) {
+  selectedBoardAtom.set(board);
+  liveDataAtom.set(null);
+  liveErrorAtom.set(null);
+  lastGoodAtom.set(0);
+  expandedBlockAtom.set(null);
+  pollLiveOnce();
+}
+
+async function pollLiveOnce() {
+  if (!_ctx) return;
+  if (_pollInFlight) {
+    _pollAgain = true;
+    return;
+  }
   _pollInFlight = true;
+  const ctx = _ctx;
+  const board = selectedBoardAtom.get();
+  let timer;
   try {
-    const b = boardOverride !== undefined ? boardOverride : selectedBoardAtom.get();
-    const qs = b ? `?board=${encodeURIComponent(b)}` : "";
-    const res = await _ctx.rest(`/live${qs}`);
-    liveDataAtom.set(res);
-    liveErrorAtom.set(null);
-    if (!b && res && res.board) {
-      selectedBoardAtom.set(res.board);
+    const path = board ? `/live?board=${encodeURIComponent(board)}` : "/live";
+    const res = await Promise.race([
+      ctx.rest(path, {timeoutMs: 12000}),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), 12500); }),
+    ]);
+    if (ctx !== _ctx || board !== selectedBoardAtom.get()) return;
+    if (!res?.ok || !res.summary?.counts || !res.board || (board && res.board !== board)) {
+      throw new Error(res?.ok === false && res.board ? "board" : "backend");
     }
-    emitTransitionAlerts(res);
+    const snapshot = applyThresholds(res);
+    if (!board) selectedBoardAtom.set(res.board);
+    lastGoodAtom.set(Date.now() / 1000);
+    liveDataAtom.set(snapshot);
+    liveErrorAtom.set(null);
+    emitTransitionAlerts(snapshot);
     syncDockedPane();
   } catch (e) {
-    liveErrorAtom.set(e && e.message ? e.message : String(e));
+    if (ctx !== _ctx || board !== selectedBoardAtom.get()) return;
+    liveDataAtom.set(null);
+    liveErrorAtom.set(e?.message === "board" ? "board" : "backend");
   } finally {
+    clearTimeout(timer);
     _pollInFlight = false;
+    if (_pollAgain) {
+      _pollAgain = false;
+      if (ctx === _ctx) pollLiveOnce();
+    }
   }
 }
 
@@ -503,6 +505,16 @@ function fmtTokens(n) {
   return String(Math.round(v));
 }
 
+function fmtCount(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return "0";
+  try {
+    return v.toLocaleString(activeLocale() === "pt" ? "pt-BR" : "en-US");
+  } catch {
+    return String(v);
+  }
+}
+
 function fmtCost(usd) {
   if (usd == null || Number.isNaN(usd) || Number(usd) <= 0) return null;
   const v = Number(usd);
@@ -512,7 +524,7 @@ function fmtCost(usd) {
 function fmtTs(ts) {
   if (!ts) return "";
   try {
-    return new Date(ts * 1000).toLocaleTimeString([], {
+    return new Date(ts * 1000).toLocaleTimeString(activeLocale() === "pt" ? "pt-BR" : "en-US", {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -520,6 +532,34 @@ function fmtTs(ts) {
   } catch {
     return "";
   }
+}
+
+function stateLabel(state) {
+  switch (state) {
+    case "working": return tx("working", "trabalhando");
+    case "blocked": return tx("blocked", "bloqueado");
+    case "ready": return tx("ready", "pronta");
+    case "idle": return tx("idle", "ocioso");
+    default: return state || "";
+  }
+}
+
+function modeLabel(mode) {
+  switch (mode) {
+    case "primary": return tx("Primary", "Primário");
+    case "fallback": return tx("Fallback", "Troca de modelo");
+    case "override": return tx("Override", "Substituição");
+    case "unknown": return tx("Unknown", "Desconhecido");
+    default: return mode || tx("Unknown", "Desconhecido");
+  }
+}
+
+function toolName(tool) {
+  return typeof tool === "string" ? tool : (tool?.name || tool?.tool || "?");
+}
+
+function toolTime(tool) {
+  return typeof tool === "object" && tool ? fmtTs(tool.timestamp || tool.ts) : "";
 }
 
 function stateColors(state) {
@@ -569,40 +609,42 @@ function TelemetryPills({ src }) {
     children: [
       totalTok > 0 && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/30 font-semibold",
-        title: `${tr("totalSessionTokens")}: ${totalTok.toLocaleString()} (in ${inTok.toLocaleString()} + out ${outTok.toLocaleString()} + cache ${cacheTok.toLocaleString()}${reasonTok > 0 ? ` | think ${reasonTok.toLocaleString()}` : ""})`,
+        title: `${tr("totalSessionTokens")}: ${fmtCount(totalTok)} (${tx("in", "entrada")} ${fmtCount(inTok)} + ${tx("out", "saída")} ${fmtCount(outTok)} + ${tx("cache", "cache")} ${fmtCount(cacheTok)}${reasonTok > 0 ? ` | ${tx("think", "raciocínio")} ${fmtCount(reasonTok)}` : ""})`,
         children: `tot ${fmtTokens(totalTok)}`,
       }),
       ctxTok != null && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30",
-        title: `${tr("currentContext")}: ${ctxTok.toLocaleString()}`,
+        title: `${tr("currentContext")}: ${fmtCount(ctxTok)}`,
         children: `ctx ${fmtTokens(ctxTok)}`,
       }),
       (inTok > 0 || outTok > 0) && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-secondary,#d1d5db) border border-white/10",
-        title: `Input: ${inTok.toLocaleString()} | Output: ${outTok.toLocaleString()}`,
+        title: `${tx("Input", "Entrada")}: ${fmtCount(inTok)} | ${tx("Output", "Saída")}: ${fmtCount(outTok)}`,
         children: `in ${fmtTokens(inTok)} · out ${fmtTokens(outTok)}`,
       }),
       cacheTok > 0 && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-tertiary,#9ca3af) border border-white/10",
-        title: `Cache read/write: ${cacheTok.toLocaleString()}`,
+        title: `${tx("Cache read/write", "Leitura/gravação de cache")}: ${fmtCount(cacheTok)}`,
         children: `cache ${fmtTokens(cacheTok)}`,
       }),
       reasonTok > 0 && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30",
-        title: `Reasoning tokens: ${reasonTok.toLocaleString()}`,
+        title: `${tx("Reasoning tokens", "Tokens de raciocínio")}: ${fmtCount(reasonTok)}`,
         children: `think ${fmtTokens(reasonTok)}`,
       }),
       apiCalls > 0 && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-tertiary,#9ca3af) border border-white/10",
+        title: `${tx("API calls", "Chamadas de API")}: ${fmtCount(apiCalls)}`,
         children: `${apiCalls} API`,
       }),
       toolCalls > 0 && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-tertiary,#9ca3af) border border-white/10",
-        children: `${toolCalls} tools`,
+        title: `${tx("Tool calls", "Chamadas de ferramenta")}: ${fmtCount(toolCalls)}`,
+        children: `${toolCalls} ${tx("tools", "ferramentas")}`,
       }),
       msgs > 0 && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-white/5 text-(--ui-text-tertiary,#9ca3af) border border-white/10",
-        children: `${msgs} msgs`,
+        children: `${msgs} ${tx("msgs", "mensagens")}`,
       }),
       cost && jsx("span", {
         className: "px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30",
@@ -610,6 +652,16 @@ function TelemetryPills({ src }) {
       }),
     ],
   });
+}
+
+function loopWarning(reason) {
+  if (!reason) return null;
+  const evidence = {
+    repeat: tx("repeated calls", "chamadas repetidas"), error: tx("recurring errors", "erros recorrentes"),
+    burn: tx("usage without visible progress", "consumo sem progresso visível"),
+    restarts: tx("repeated restarts", "reinícios repetidos"),
+  };
+  return jsx("strong", {className: "text-xs", children: tx("Possible loop", "Possível loop") + " · " + (evidence[reason] || tx("inspect task", "verifique a tarefa"))});
 }
 
 function ActiveFlowCard({ flow }) {
@@ -623,6 +675,7 @@ function ActiveFlowCard({ flow }) {
     className: "rounded-lg border p-3.5 flex flex-col gap-2.5 bg-emerald-500/[0.04]",
     style: { borderColor: "rgba(16,185,129,0.38)" },
     children: [
+      loopWarning(flow.loop_reason),
       jsxs("div", {
         className: "flex items-start justify-between gap-2",
         children: [
@@ -659,7 +712,7 @@ function ActiveFlowCard({ flow }) {
               jsx("span", { className: "text-emerald-300 font-semibold", children: `⏱ ${fmtDuration(flow.elapsed_seconds)}` }),
               flow.heartbeat_age_seconds != null && jsx("span", {
                 className: "text-(--ui-text-tertiary,#9ca3af)",
-                children: `hb ${fmtDuration(flow.heartbeat_age_seconds)} ${tr("hbAgo")}`,
+                children: `${tx("hb", "sinal")} ${fmtDuration(flow.heartbeat_age_seconds)} ${tr("hbAgo")}`,
               }),
               flow.worker_pid && jsx("span", {
                 className: flow.pid_alive === false ? "text-red-400" : "text-(--ui-text-tertiary,#9ca3af)",
@@ -702,7 +755,8 @@ function ActiveFlowCard({ flow }) {
           jsx("span", {
             className: "text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-full",
             style: modeBadgeStyle(mode),
-            children: mode,
+            title: modeLabel(mode),
+            children: modeLabel(mode),
           }),
         ],
       }),
@@ -723,7 +777,7 @@ function ActiveFlowCard({ flow }) {
                 jsx("span", { className: "truncate", title: s.last_activity || s.session_id, children: s.last_activity || s.session_id }),
                 jsx("span", {
                   className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) shrink-0 font-mono",
-                  children: `${s.provider ? `${s.provider}/` : ""}${s.model || "?"} · ${s.active ? tr("active") : tr("done")} · ${s.tool_call_count || 0} tools`,
+                  children: `${s.provider ? `${s.provider}/` : ""}${s.model || "?"} · ${s.active ? tr("active") : tr("done")} · ${s.tool_call_count || 0} ${tx("tools", "ferramentas")}`,
                 }),
               ],
             }, s.session_id || idx)
@@ -734,13 +788,13 @@ function ActiveFlowCard({ flow }) {
       tools.length > 0 && jsxs("div", {
         className: "border-t border-white/10 pt-2 flex flex-wrap items-center gap-1.5",
         children: [
-          jsx("span", { className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) mr-1", children: "Tools:" }),
+          jsx("span", { className: "text-[10px] uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af) mr-1", children: tx("Tools:", "Ferramentas:") }),
           tools.slice(0, 5).map((t, idx) =>
             jsxs("span", {
               className: "text-[11px] font-mono px-1.5 py-0.5 rounded bg-black/25 border border-white/10",
               children: [
-                jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) mr-1", children: fmtTs(t.timestamp || t.ts) }),
-                jsx("span", { className: "font-semibold", children: t.name }),
+                toolTime(t) && jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) mr-1", children: toolTime(t) }),
+                jsx("span", { className: "font-semibold", children: toolName(t) }),
               ],
             }, idx)
           ),
@@ -793,7 +847,8 @@ function MemberCard({ m, flowsByProfile }) {
           jsx("span", {
             className: "text-[11px] font-semibold uppercase px-2 py-0.5 rounded-full shrink-0",
             style: { background: colors.badgeBg, color: colors.badgeFg },
-            children: m.state,
+            title: stateLabel(m.state),
+            children: stateLabel(m.state),
           }),
         ],
       }),
@@ -823,7 +878,8 @@ function MemberCard({ m, flowsByProfile }) {
           mode && jsx("span", {
             className: "text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded-full",
             style: modeBadgeStyle(mode),
-            children: mode,
+            title: modeLabel(mode),
+            children: modeLabel(mode),
           }),
         ],
       }),
@@ -846,8 +902,8 @@ function MemberCard({ m, flowsByProfile }) {
                 children: [
                   f.elapsed_seconds != null && jsx("span", { children: `⏱ ${fmtDuration(f.elapsed_seconds)}` }),
                   f.context_tokens != null && jsx("span", { className: "text-sky-300", children: `ctx ${fmtTokens(f.context_tokens)}` }),
-                  f.tool_call_count > 0 && jsx("span", { children: `${f.tool_call_count} tools` }),
-                  f.heartbeat_age_seconds != null && jsx("span", { children: `hb ${fmtDuration(f.heartbeat_age_seconds)}` }),
+                  f.tool_call_count > 0 && jsx("span", { children: `${f.tool_call_count} ${tx("tools", "ferramentas")}` }),
+                  f.heartbeat_age_seconds != null && jsx("span", { children: `${tx("hb", "sinal")} ${fmtDuration(f.heartbeat_age_seconds)}` }),
                 ],
               }),
             ],
@@ -948,6 +1004,7 @@ function DockModeSelector({ compact = false }) {
       const active = dockMode === m;
       return jsx("button", {
         type: "button",
+        "aria-pressed": active,
         onClick: () => setDockMode(m),
         title: m === "auto"
           ? tr("dockAutoTip")
@@ -961,21 +1018,66 @@ function DockModeSelector({ compact = false }) {
   });
 }
 
+// Synthetic data belongs only to the page. Never publish it to polling or notifications.
+function demoSnapshot(tick) {
+  const now = Math.floor(Date.now() / 1000);
+  const flows = ["Nova", "Orion"].map((profile, i) => ({
+    profile, task_id: `demo-${i}`, task_title: i ? tx("Review changes", "Revisar alterações") : tx("Build report", "Gerar relatório"),
+    elapsed_seconds: 90 + i * 60 + tick * 3, actual_model: i ? "Demo-S" : "Demo-L",
+    configured_model: "Demo-L", model_status: i ? "fallback" : "primary",
+    last_activity: tx("Simulated task running", "Tarefa simulada em execução"),
+    heartbeat_age_seconds: 4 + tick, worker_pid: 9000 + i, pid_alive: true,
+    input_tokens: 3000 + tick * 100, output_tokens: 500 + i * 300,
+    total_tokens: 3500 + tick * 100 + i * 300, cost_usd: 0.012 + tick * .001,
+    tool_call_count: tick + 2, api_call_count: tick + 3,
+    recent_tools: [{name: tick % 2 ? "read_file" : "search_files", timestamp: now - 15 - tick}],
+  }));
+  const usage = Array.from({length: 14}, (_, i) => {
+    const f = flows[i % 2];
+    return { profile: f.profile, model: f.actual_model, task_id: `demo-${i}`,
+      ts: now - Math.floor(i / 2) * 86400 - (i % 2) * 240 - 90,
+      tokens: f.total_tokens + i * 230, cost: f.cost_usd + i * .002, calls: i + 3, cache: 500, duration: 90 + i };
+  });
+  return {ok: true, board: "DEMO", collected_at: now, active_flows: flows,
+    members: flows.map(f => ({profile: f.profile, state: "working", counts: {running: 1}})),
+    summary: {counts: {running: 2, done: 12}, fallback_count: 1},
+    fallback_alerts: [{profile: "Orion", task_id: "demo-1", actual_model: "Demo-S", expected_model: "Demo-L", live: true, when: now - 45}],
+    history: {ok: true, board: "DEMO", partial: false, usage,
+      events: usage.map(({ts, profile, task_id}, i) => ({ts, profile, task_id, kind: i < 2 ? "started" : "completed"}))}};
+}
+
+function ConnectionNotice({error}) {
+  const last = useValue(lastGoodAtom);
+  return jsxs("div", {role: "status", className: "text-xs rounded border p-2", children: [
+    error === "board" ? tx("Board unavailable. Check the selected board.", "Quadro indisponível. Confira o quadro selecionado.") :
+      tx("Offline. Check gateway connectivity and enable Team Radar on the server.", "Sem conexão. Confira o gateway e ative o Team Radar no servidor."),
+    last ? ` · ${tr("updated")} ${fmtTs(last)}` : null,
+    jsx("button", {type: "button", className: "cursor-pointer underline px-2", onClick: () => {pollLiveOnce(); pollBoardsOnce();}, children: tx("Retry", "Tentar novamente")}),
+  ]});
+}
+
 function TeamRadarPage({ ctx }) {
   const boards = useValue(boardsAtom);
   const selectedBoard = useValue(selectedBoardAtom);
-  const data = useValue(liveDataAtom);
+  const [tab, setTab] = useState("overview");
+  const [demo, setDemo] = useState(false);
+  const [tick, setTick] = useState(0);
+  const live = useValue(liveDataAtom);
+  const failure = useValue(liveErrorAtom);
   useValue(localeOverrideAtom);
   useValue(appLocaleTickAtom);
-  const error = useValue(liveErrorAtom);
-  const loading = data === null && error === null;
-
-  const fetchData = useCallback((boardOverride) => {
-    if (boardOverride !== undefined) {
-      selectedBoardAtom.set(boardOverride);
-    }
-    pollLiveOnce(boardOverride);
-  }, []);
+  const data = demo ? demoSnapshot(tick) : live;
+  const error = !demo && failure;
+  useEffect(() => {
+    if (!demo) return;
+    const id = setInterval(() => setTick(n => n + 1), 3000);
+    return () => clearInterval(id);
+  }, [demo]);
+  const state = health(data, error);
+  const sections = [
+    ["overview", tx("Overview", "Visão geral")], ["activity", tx("Activity", "Atividade")],
+    ["usage", tx("Usage", "Consumo")], ["alerts", tx("Alerts", "Alertas")],
+  ];
 
   useEffect(() => {
     pollBoardsOnce();
@@ -1006,13 +1108,13 @@ function TeamRadarPage({ ctx }) {
               jsx("div", {
                 className: "text-xs text-(--ui-text-tertiary,#9ca3af)",
                 children: data && data.board
-                  ? `Board: ${data.board} · ${data.collected_at ? fmtTs(data.collected_at) : "live"} (poll 3s)`
+                  ? `${data.board} · ${state.label} · ${fmtTs(data.collected_at)}`
                   : tr("subtitleDefault"),
               }),
             ],
           }),
           jsxs("div", {
-            className: "flex items-center gap-2",
+            className: "flex flex-wrap items-center gap-2",
             children: [
               jsxs("div", {
                 className: "flex items-center gap-1.5",
@@ -1021,10 +1123,11 @@ function TeamRadarPage({ ctx }) {
                   jsx(DockModeSelector, {}),
                 ],
               }),
-              boards.length > 0 && jsx("select", {
+              !demo && boards.length > 0 && jsx("select", {
+                "aria-label": tx("Board", "Quadro"),
                 value: selectedBoard || (data && data.board) || "",
                 onChange: (e) => {
-                  fetchData(e.target.value);
+                  switchBoard(e.target.value);
                 },
                 className: "text-xs rounded border border-white/15 bg-black/25 px-2.5 py-1.5",
                 children: boards.map((b) =>
@@ -1038,9 +1141,9 @@ function TeamRadarPage({ ctx }) {
                 className: "text-xs rounded border border-white/15 px-2 py-1.5 hover:bg-white/5 cursor-pointer font-mono",
                 children: activeLocale().toUpperCase(),
               }),
-              jsx("button", {
+              !demo && jsx("button", {
                 type: "button",
-                onClick: () => fetchData(),
+                onClick: () => { pollLiveOnce(); pollBoardsOnce(); },
                 className: "text-xs rounded border border-white/15 px-2.5 py-1.5 hover:bg-white/5 cursor-pointer",
                 children: tr("refresh"),
               }),
@@ -1049,85 +1152,94 @@ function TeamRadarPage({ ctx }) {
         ],
       }),
 
-      jsxs("div", {
-        className: "flex flex-wrap gap-2 text-xs",
+      jsxs("nav", {
+        "aria-label": tx("Team Radar views", "Visões do Team Radar"),
+        className: "flex flex-wrap items-center gap-2 text-xs",
         children: [
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-medium", children: `${tr("kpiRunning")}: ${taskCounts.running ?? activeFlows.length}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-amber-500/30 bg-amber-500/10 text-amber-300", children: `${tr("kpiBlocked")}: ${taskCounts.blocked || 0}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300", children: `${tr("kpiReady")}: ${taskCounts.ready || 0}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `${tr("kpiTodo")}: ${taskCounts.todo || 0}` }),
-          jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `${tr("kpiDone")}: ${taskCounts.done || 0}` }),
-          (summary.fallback_count || alerts.length) > 0 && jsx("span", {
-            className: "px-2.5 py-1 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold",
-            children: `Fallbacks (24h): ${summary.fallback_count || alerts.length}`,
+          sections.map(([id, label]) => jsx("button", {
+            type: "button", "aria-pressed": tab === id, onClick: () => setTab(id),
+            className: "cursor-pointer px-2 py-1.5",
+            style: {borderBottom: `2px solid ${tab === id ? "var(--ui-accent, currentColor)" : "transparent"}`, fontWeight: tab === id ? 600 : 400},
+            children: label,
+          }, id)),
+          jsx("button", {
+            type: "button", "aria-pressed": demo,
+            className: "cursor-pointer rounded border px-2 py-1.5",
+            onClick: () => {setDemo(!demo); setTab("overview"); setTick(0);},
+            children: demo ? tx("Exit demo", "Sair da demonstração") : tx("Start demo", "Iniciar demonstração"),
           }),
         ],
       }),
-
-      error && jsx("div", {
-        className: "text-xs rounded border border-red-500/40 bg-red-500/10 text-red-300 px-3 py-2",
-        children: `Team Radar API error: ${error}`,
-      }),
-
-      loading && !data && jsx("div", {
-        className: "text-xs text-(--ui-text-tertiary,#9ca3af) py-8 text-center",
-        children: tr("loading"),
-      }),
-
-      data && !data.ok && jsx("div", {
-        className: "text-xs rounded border border-amber-500/40 bg-amber-500/10 text-amber-200 px-3 py-2",
-        children: data.error || tr("noBoardData"),
-      }),
-
-      activeFlows.length > 0 && jsxs("section", {
-        className: "flex flex-col gap-2.5",
-        children: [
-          jsx("h2", {
-            className: "text-xs font-semibold uppercase tracking-wider text-emerald-400",
-            children: `${tr("runningTasks")} (${activeFlows.length})`,
+      demo && jsx("strong", {role: "status", className: "text-xs", children: tx("Demo · simulated data on this page only", "Demonstração · dados simulados só nesta página")}),
+      error && jsx(ConnectionNotice, {error}),
+      tab === "alerts" ? jsx(AlertSettings, {data}) : !data ? (!error && tr("loading")) :
+        tab !== "overview" ? jsx(Insights, {tab, board: data.board, demo: demo ? data.history : null}, `${demo}:${data.board}`) :
+        jsxs("div", {className: "flex flex-col gap-5", children: [
+          jsxs("div", {
+            className: "flex flex-wrap gap-2 text-xs",
+            children: [
+              jsx("span", { className: "px-2.5 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-medium", children: `${tr("kpiRunning")}: ${taskCounts.running ?? activeFlows.length}` }),
+              jsx("span", { className: "px-2.5 py-1 rounded-full border border-amber-500/30 bg-amber-500/10 text-amber-300", children: `${tr("kpiBlocked")}: ${taskCounts.blocked || 0}` }),
+              jsx("span", { className: "px-2.5 py-1 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-300", children: `${tr("kpiReady")}: ${taskCounts.ready || 0}` }),
+              jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `${tr("kpiTodo")}: ${taskCounts.todo || 0}` }),
+              jsx("span", { className: "px-2.5 py-1 rounded-full border border-white/15 bg-white/5 text-(--ui-text-tertiary,#9ca3af)", children: `${tr("kpiDone")}: ${taskCounts.done || 0}` }),
+              (summary.fallback_count || alerts.length) > 0 && jsx("span", {
+                className: "px-2.5 py-1 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold",
+                children: `${tr("fallbacksSection")} (24h): ${summary.fallback_count || alerts.length}`,
+              }),
+            ],
           }),
-          jsx("div", {
-            className: "grid grid-cols-1 lg:grid-cols-2 gap-3",
-            children: activeFlows.map((f) => jsx(ActiveFlowCard, { flow: f }, `${f.profile}-${f.task_id}`)),
-          }),
-        ],
-      }),
 
-      members.length > 0 && jsxs("section", {
-        className: "flex flex-col gap-2.5",
-        children: [
-          jsx("h2", {
-            className: "text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af)",
-            children: `${tr("agentsSection")} (${members.length})`,
+          activeFlows.length > 0 && jsxs("section", {
+            className: "flex flex-col gap-2.5",
+            children: [
+              jsx("h2", {
+                className: "text-xs font-semibold uppercase tracking-wider text-emerald-400",
+                children: `${tr("runningTasks")} (${activeFlows.length})`,
+              }),
+              jsx("div", {
+                className: "grid grid-cols-1 lg:grid-cols-2 gap-3",
+                children: activeFlows.map((f) => jsx(ActiveFlowCard, { flow: f }, `${f.profile}-${f.task_id}`)),
+              }),
+            ],
           }),
-          jsx("div", {
-            className: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3",
-            children: members.map((m) => jsx(MemberCard, { m, flowsByProfile }, m.profile)),
-          }),
-        ],
-      }),
 
-      alerts.length > 0 && jsxs("section", {
-        className: "rounded-lg border border-white/10 p-3 bg-white/[0.02]",
-        children: [
-          jsx("div", {
-            className: "text-xs font-semibold mb-2",
-            children: tr("fallbacks24hTitle"),
+          members.length > 0 && jsxs("section", {
+            className: "flex flex-col gap-2.5",
+            children: [
+              jsx("h2", {
+                className: "text-xs font-semibold uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af)",
+                children: `${tr("agentsSection")} (${members.length})`,
+              }),
+              jsx("div", {
+                className: "grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3",
+                children: members.map((m) => jsx(MemberCard, { m, flowsByProfile }, m.profile)),
+              }),
+            ],
           }),
-          alerts.slice(0, 10).map((sw, idx) =>
-            jsxs("div", {
-              className: "text-xs flex flex-wrap items-center gap-2 py-1 border-t border-white/5 first:border-t-0",
-              children: [
-                jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) font-mono", children: fmtTs(sw.when) }),
-                sw.live && jsx("span", { className: "text-[10px] font-semibold px-1.5 py-0.5 rounded bg-red-500/20 text-red-300", children: "LIVE" }),
-                jsx("strong", { children: sw.profile }),
-                sw.task_id && jsx("code", { className: "text-[11px] opacity-75", children: `#${sw.task_id}` }),
-                jsx("span", { children: `${sw.expected_model || "?"} → ${sw.actual_model || "?"}` }),
-              ],
-            }, idx)
-          ),
-        ],
-      }),
+
+          alerts.length > 0 && jsxs("section", {
+            className: "rounded-lg border border-white/10 p-3 bg-white/[0.02]",
+            children: [
+              jsx("div", {
+                className: "text-xs font-semibold mb-2",
+                children: tr("fallbacks24hTitle"),
+              }),
+              alerts.slice(0, 10).map((sw, idx) =>
+                jsxs("div", {
+                  className: "text-xs flex flex-wrap items-center gap-2 py-1 border-t border-white/5 first:border-t-0",
+                  children: [
+                    jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) font-mono", children: fmtTs(sw.when) }),
+                    sw.live && jsx("span", { className: "text-[10px] font-semibold px-1.5 py-0.5 rounded bg-red-500/20 text-red-300", children: tr("liveBadge") }),
+                    jsx("strong", { children: sw.profile }),
+                    sw.task_id && jsx("code", { className: "text-[11px] opacity-75", children: `#${sw.task_id}` }),
+                    jsx("span", { children: `${sw.expected_model || "?"} → ${sw.actual_model || "?"}` }),
+                  ],
+                }, idx)
+              ),
+            ],
+          }),
+        ]}),
     ],
   });
 }
@@ -1153,6 +1265,7 @@ function DockedFlowCard({ flow }) {
     className: "rounded-md border p-2.5 flex flex-col gap-1.5 bg-emerald-500/[0.05]",
     style: { borderColor: "rgba(16,185,129,0.35)" },
     children: [
+      loopWarning(flow.loop_reason),
       jsxs("div", {
         className: "flex items-center justify-between gap-1.5",
         children: [
@@ -1219,89 +1332,96 @@ function DockedFlowCard({ flow }) {
           jsx("span", {
             className: "text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded-full",
             style: modeBadgeStyle(mode),
-            children: mode,
+            title: modeLabel(mode),
+            children: modeLabel(mode),
           }),
           flow.stalled && jsx("span", {
             className: "text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/40",
-            title: flow.pid_alive === false ? "Worker PID dead" : `Heartbeat ${fmtDuration(flow.heartbeat_age_seconds)}`,
+            title: flow.pid_alive === false ? tx("Worker PID dead", "PID do worker morto") : `${tx("Heartbeat", "Último sinal")} ${fmtDuration(flow.heartbeat_age_seconds)}`,
             children: tr("stalled"),
           }),
           flow.high_burn && jsx("span", {
             className: "text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-500/40",
-            title: `Total: ${(flow.total_tokens || 0).toLocaleString()} | Context: ${(flow.context_tokens || 0).toLocaleString()}`,
+            title: `${tx("Total", "Total")}: ${fmtCount(flow.total_tokens || 0)} | ${tx("Context", "Contexto")}: ${fmtCount(flow.context_tokens || 0)}`,
             children: tr("highBurn"),
           }),
         ],
       }),
 
-      hasTelemetry && jsxs("div", {
-        className: "flex flex-wrap gap-1 text-[10px] font-mono text-(--ui-text-tertiary,#9ca3af)",
+      (hasTelemetry || tools.length > 0 || subagents.length > 0) && jsxs("details", {
         children: [
-          totalTok > 0 && jsx("span", {
-            className: "px-1 py-0.5 rounded bg-amber-500/15 text-amber-200 font-semibold",
-            title: `${tr("totalSessionTokens")}: ${totalTok.toLocaleString()} (in ${inTok.toLocaleString()} + out ${outTok.toLocaleString()} + cache ${cacheTok.toLocaleString()}${reasonTok > 0 ? ` | think ${reasonTok.toLocaleString()}` : ""})`,
-            children: `tot ${fmtTokens(totalTok)}`,
+          jsx("summary", {className: "cursor-pointer text-xs", children: tx("Technical details", "Detalhes técnicos")}),
+          hasTelemetry && jsxs("div", {
+            className: "flex flex-wrap gap-1 text-[10px] font-mono text-(--ui-text-tertiary,#9ca3af)",
+            children: [
+              totalTok > 0 && jsx("span", {
+                className: "px-1 py-0.5 rounded bg-amber-500/15 text-amber-200 font-semibold",
+                title: `${tr("totalSessionTokens")}: ${fmtCount(totalTok)} (${tx("in", "entrada")} ${fmtCount(inTok)} + ${tx("out", "saída")} ${fmtCount(outTok)} + ${tx("cache", "cache")} ${fmtCount(cacheTok)}${reasonTok > 0 ? ` | ${tx("think", "raciocínio")} ${fmtCount(reasonTok)}` : ""})`,
+                children: `tot ${fmtTokens(totalTok)}`,
+              }),
+              ctxTok != null && jsx("span", {
+                className: "px-1 py-0.5 rounded bg-sky-500/15 text-sky-300",
+                title: `${tr("currentContext")}: ${fmtCount(ctxTok)}`,
+                children: `ctx ${fmtTokens(ctxTok)}`,
+              }),
+              (inTok > 0 || outTok > 0) && jsx("span", {
+                className: "px-1 py-0.5 rounded bg-white/5 text-(--ui-text-secondary,#d1d5db)",
+                title: `${tx("Input", "Entrada")}: ${fmtCount(inTok)} | ${tx("Output", "Saída")}: ${fmtCount(outTok)}`,
+                children: `in ${fmtTokens(inTok)} · out ${fmtTokens(outTok)}`,
+              }),
+              cacheTok > 0 && jsx("span", {
+                className: "px-1 py-0.5 rounded bg-white/5",
+                title: `${tx("Cache read/write", "Leitura/gravação de cache")}: ${fmtCount(cacheTok)}`,
+                children: `cache ${fmtTokens(cacheTok)}`,
+              }),
+              reasonTok > 0 && jsx("span", {
+                className: "px-1 py-0.5 rounded bg-purple-500/15 text-purple-300",
+                title: `${tx("Reasoning tokens", "Tokens de raciocínio")}: ${fmtCount(reasonTok)}`,
+                children: `think ${fmtTokens(reasonTok)}`,
+              }),
+              apiCalls > 0 && jsx("span", { className: "px-1 py-0.5 rounded bg-white/5", title: `${tx("API calls", "Chamadas de API")}: ${fmtCount(apiCalls)}`, children: `${apiCalls} API` }),
+              toolCalls > 0 && jsx("span", { className: "px-1 py-0.5 rounded bg-white/5", title: `${tx("Tool calls", "Chamadas de ferramenta")}: ${fmtCount(toolCalls)}`, children: `${toolCalls} ${tx("tools", "ferramentas")}` }),
+              cost && jsx("span", { className: "px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300", children: cost }),
+            ],
           }),
-          ctxTok != null && jsx("span", {
-            className: "px-1 py-0.5 rounded bg-sky-500/15 text-sky-300",
-            title: `${tr("currentContext")}: ${ctxTok.toLocaleString()}`,
-            children: `ctx ${fmtTokens(ctxTok)}`,
-          }),
-          (inTok > 0 || outTok > 0) && jsx("span", {
-            className: "px-1 py-0.5 rounded bg-white/5 text-(--ui-text-secondary,#d1d5db)",
-            title: `Input: ${inTok.toLocaleString()} | Output: ${outTok.toLocaleString()}`,
-            children: `in ${fmtTokens(inTok)} · out ${fmtTokens(outTok)}`,
-          }),
-          cacheTok > 0 && jsx("span", {
-            className: "px-1 py-0.5 rounded bg-white/5",
-            title: `Cache read/write: ${cacheTok.toLocaleString()}`,
-            children: `cache ${fmtTokens(cacheTok)}`,
-          }),
-          reasonTok > 0 && jsx("span", {
-            className: "px-1 py-0.5 rounded bg-purple-500/15 text-purple-300",
-            title: `Reasoning tokens: ${reasonTok.toLocaleString()}`,
-            children: `think ${fmtTokens(reasonTok)}`,
-          }),
-          apiCalls > 0 && jsx("span", { className: "px-1 py-0.5 rounded bg-white/5", children: `${apiCalls} API` }),
-          toolCalls > 0 && jsx("span", { className: "px-1 py-0.5 rounded bg-white/5", children: `${toolCalls} tools` }),
-          cost && jsx("span", { className: "px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300", children: cost }),
-        ],
-      }),
 
-      subagents.length > 0 && jsxs("div", {
-        className: "text-[10px] text-(--ui-text-tertiary,#9ca3af) border-t border-(--ui-stroke-secondary,rgba(255,255,255,0.1)) pt-1.5 flex flex-col gap-1",
-        children: [
-          jsx("div", {
-            className: "text-[9px] font-semibold uppercase tracking-wider",
-            children: `${tr("subagents")} (${subagents.filter((s) => s.active).length}/${subagents.length} ${tr("activePlural")})`,
+          subagents.length > 0 && jsxs("div", {
+            className: "text-[10px] text-(--ui-text-tertiary,#9ca3af) border-t border-(--ui-stroke-secondary,rgba(255,255,255,0.1)) pt-1.5 flex flex-col gap-1",
+            children: [
+              jsx("div", {
+                className: "text-[9px] font-semibold uppercase tracking-wider",
+                children: `${tr("subagents")} (${subagents.filter((s) => s.active).length}/${subagents.length} ${tr("activePlural")})`,
+              }),
+              subagents.slice(0, 4).map((s, idx) =>
+                jsxs("div", {
+                  className: "flex items-center justify-between gap-1.5 text-[10px] rounded bg-(--ui-surface-secondary,rgba(255,255,255,0.04)) px-1.5 py-0.5",
+                  children: [
+                    jsx("span", {
+                      className: "font-mono truncate text-(--ui-text-secondary,#d1d5db)",
+                      title: `${s.provider ? `${s.provider}/` : ""}${s.model || "?"}${s.last_activity ? ` — ${s.last_activity}` : ""}`,
+                      children: `${s.provider ? `${s.provider}/` : ""}${s.model || "?"}`,
+                    }),
+                    jsx("span", {
+                      className: `shrink-0 font-mono text-[9px] ${s.active ? "text-emerald-300" : "text-(--ui-text-tertiary,#9ca3af)"}`,
+                      children: `${s.active ? tr("active") : tr("done")} · ${s.tool_call_count || 0} ${tx("tools", "ferramentas")}`,
+                    }),
+                  ],
+                }, s.session_id || idx)
+              ),
+            ],
           }),
-          subagents.slice(0, 4).map((s, idx) =>
-            jsxs("div", {
-              className: "flex items-center justify-between gap-1.5 text-[10px] rounded bg-(--ui-surface-secondary,rgba(255,255,255,0.04)) px-1.5 py-0.5",
-              children: [
-                jsx("span", {
-                  className: "font-mono truncate text-(--ui-text-secondary,#d1d5db)",
-                  title: `${s.provider ? `${s.provider}/` : ""}${s.model || "?"}${s.last_activity ? ` — ${s.last_activity}` : ""}`,
-                  children: `${s.provider ? `${s.provider}/` : ""}${s.model || "?"}`,
-                }),
-                jsx("span", {
-                  className: `shrink-0 font-mono text-[9px] ${s.active ? "text-emerald-300" : "text-(--ui-text-tertiary,#9ca3af)"}`,
-                  children: `${s.active ? tr("active") : tr("done")} · ${s.tool_call_count || 0}t`,
-                }),
-              ],
-            }, s.session_id || idx)
-          ),
-        ],
-      }),
 
-      tools.length > 0 && jsxs("div", {
-        className: "flex flex-wrap items-center gap-1 pt-0.5",
-        children: tools.map((t, idx) =>
-          jsx("span", {
-            className: "text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-(--ui-text-secondary,#d1d5db)",
-            children: typeof t === "string" ? t : (t.name || t.tool || "?"),
-          }, idx)
-        ),
+          tools.length > 0 && jsxs("div", {
+            className: "flex flex-wrap items-center gap-1 pt-0.5",
+            children: tools.map((t, idx) =>
+              jsx("span", {
+                className: "text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-(--ui-text-secondary,#d1d5db)",
+                title: toolTime(t) ? `${toolTime(t)} · ${toolName(t)}` : toolName(t),
+                children: toolName(t),
+              }, idx)
+            ),
+          }),
+        ],
       }),
     ],
   });
@@ -1328,7 +1448,8 @@ function RadarDockedPane() {
   const running = taskCounts.running ?? activeFlows.length;
   const blocked = taskCounts.blocked || 0;
   const queued = (taskCounts.ready || 0) + (taskCounts.todo || 0);
-  const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : "#6b7280";
+  const state = health(data, error);
+  const dotColor = state.color;
 
   return jsxs("div", {
     className: "h-full overflow-y-auto p-3 flex flex-col gap-3 text-(--ui-text-primary,#f3f4f6)",
@@ -1362,6 +1483,7 @@ function RadarDockedPane() {
                 type: "button",
                 onClick: () => pollLiveOnce(),
                 title: tr("refreshNow"),
+                "aria-label": tr("refreshNow"),
                 className: "text-[11px] px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/10 cursor-pointer",
                 children: "↻",
               }),
@@ -1369,6 +1491,7 @@ function RadarDockedPane() {
                 type: "button",
                 onClick: () => host.navigate(ROUTE_PATH),
                 title: tr("openFullPageTip"),
+                "aria-label": tr("openFullPageTip"),
                 className: "text-[11px] px-1.5 py-0.5 rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.15)) hover:bg-white/10 cursor-pointer",
                 children: "↗",
               }),
@@ -1376,6 +1499,7 @@ function RadarDockedPane() {
                 type: "button",
                 onClick: () => setDockMode("hidden"),
                 title: tr("hidePaneTip"),
+                "aria-label": tr("hidePaneTip"),
                 className: "text-[11px] px-1.5 py-0.5 rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.15)) hover:bg-white/10 cursor-pointer",
                 children: "×",
               }),
@@ -1389,10 +1513,10 @@ function RadarDockedPane() {
         children: [
           jsx(DockModeSelector, { compact: true }),
           boards.length > 1 && jsx("select", {
+                "aria-label": tx("Board", "Quadro"),
             value: selectedBoard || (data && data.board) || "",
             onChange: (e) => {
-              selectedBoardAtom.set(e.target.value);
-              pollLiveOnce(e.target.value);
+              switchBoard(e.target.value);
             },
             className: "text-[10px] rounded border border-white/15 bg-black/25 px-1.5 py-0.5 max-w-[120px]",
             children: boards.map((b) =>
@@ -1402,9 +1526,10 @@ function RadarDockedPane() {
         ],
       }),
 
-      jsxs("div", {
+      data && jsxs("div", {
         className: "flex flex-wrap gap-1 text-[10px]",
         children: [
+          jsx("span", {children: state.label}),
           jsx("span", {
             className: "px-1.5 py-0.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-medium",
             children: `${running} ${tr("shortRun")}`,
@@ -1423,17 +1548,13 @@ function RadarDockedPane() {
           }),
           (summary.fallback_count || alerts.length) > 0 && jsx("span", {
             className: "px-1.5 py-0.5 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold",
-            children: `!${summary.fallback_count || alerts.length} fb`,
+            children: `!${summary.fallback_count || alerts.length} ${tx("fb", "troca")}`,
           }),
         ],
       }),
 
-      error && jsx("div", {
-        className: "text-[11px] rounded border border-red-500/40 bg-red-500/10 text-red-300 px-2 py-1.5",
-        children: `${tr("errorPrefix")}: ${error}`,
-      }),
-
-      activeFlows.length > 0
+      error && jsx(ConnectionNotice, {error}),
+      !error && (activeFlows.length > 0
         ? jsxs("section", {
           className: "flex flex-col gap-2",
           children: [
@@ -1447,7 +1568,7 @@ function RadarDockedPane() {
         : jsx("div", {
           className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.1)) bg-(--ui-surface-secondary,rgba(255,255,255,0.02)) px-2.5 py-3 text-center",
           children: data ? tr("noActive") : tr("loading"),
-        }),
+        })),
 
       blockedList.length > 0 && jsxs("section", {
         className: "flex flex-col gap-1.5",
@@ -1463,6 +1584,7 @@ function RadarDockedPane() {
               children: [
                 jsxs("button", {
                   type: "button",
+                  "aria-expanded": isOpen,
                   onClick: () => expandedBlockAtom.set(isOpen ? null : bt.id),
                   className: "w-full text-left flex items-start justify-between gap-1.5 cursor-pointer",
                   children: [
@@ -1513,7 +1635,7 @@ function RadarDockedPane() {
           return m.state !== "idle" || (c.ready || 0) > 0 || (c.todo || 0) > 0 || (c.blocked || 0) > 0;
         });
         const idleMembers = members.filter((m) => !activeMembers.includes(m));
-        const visibleMembers = showIdle ? members : (activeMembers.length > 0 ? activeMembers : members);
+        const visibleMembers = showIdle ? members : activeMembers;
         const renderRow = (m) => {
           const c = stateColors(m.state);
           const counts = m.counts || {};
@@ -1545,7 +1667,8 @@ function RadarDockedPane() {
                   jsx("span", {
                     className: "px-1.5 py-0.5 rounded-full text-[9px] uppercase font-semibold",
                     style: { background: c.badgeBg, color: c.badgeFg },
-                    children: m.state,
+                    title: stateLabel(m.state),
+                    children: stateLabel(m.state),
                   }),
                 ],
               }),
@@ -1562,7 +1685,7 @@ function RadarDockedPane() {
                   className: "text-[10px] font-semibold uppercase tracking-wider text-(--ui-text-tertiary,#9ca3af)",
                   children: `${tr("teamSection")} (${members.length})`,
                 }),
-                activeMembers.length > 0 && idleMembers.length > 0 && jsx("button", {
+                idleMembers.length > 0 && jsx("button", {
                   type: "button",
                   onClick: () => showIdleAtom.set(!showIdle),
                   className: "text-[10px] text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) cursor-pointer",
@@ -1580,7 +1703,7 @@ function RadarDockedPane() {
         children: [
           jsx("div", {
             className: "text-[10px] font-semibold uppercase tracking-wider text-red-300",
-            children: `Fallbacks (${alerts.length})`,
+            children: `${tr("fallbacksSection")} (${alerts.length})`,
           }),
           alerts.slice(0, 4).map((sw, idx) =>
             jsxs("div", {
@@ -1610,14 +1733,14 @@ function RadarTitlebarToggle() {
   const summary = (data && data.summary) || {};
   const running = summary.counts ? (summary.counts.running || 0) : (summary.active_workers || 0);
   const blocked = summary.counts ? (summary.counts.blocked || 0) : 0;
-  const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : null;
+  const dotColor = health(data, useValue(liveErrorAtom)).color;
+  const toggleLabel = visible ? tr("hidePaneTip") : tr("showPaneTip");
 
   return jsxs("button", {
     type: "button",
     onClick: () => toggleDockedPane(),
-    title: visible
-      ? tr("hidePaneTip")
-      : tr("showPaneTip"),
+    title: toggleLabel,
+    "aria-label": toggleLabel,
     "aria-pressed": visible,
     className: `inline-flex items-center gap-1 h-6 px-1.5 rounded text-[11px] cursor-pointer transition-colors ${visible ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/35" : "text-(--ui-text-tertiary,#9ca3af) hover:text-(--ui-text-primary,#f3f4f6) hover:bg-white/10 border border-transparent"}`,
     children: [
@@ -1629,14 +1752,20 @@ function RadarTitlebarToggle() {
   });
 }
 
+function liveTotals(flows) {
+  const tokens = flows.reduce((n, f) => n + (f.total_tokens || 0), 0);
+  const known = flows.filter(f => Number.isFinite(f.cost_usd));
+  const cost = known.reduce((n, f) => n + f.cost_usd, 0);
+  const estimate = known.length ? `${fmtCost(cost) || "$0.00"} ${tx("est.", "estim.")}` : "—";
+  return `${fmtTokens(tokens)} tokens · ${estimate}${known.length && known.length < flows.length ? tx(" (partial)", " (parcial)") : ""}`;
+}
+
 function RadarPopoverCard({ close }) {
   const boards = useValue(boardsAtom);
   const selectedBoard = useValue(selectedBoardAtom);
   const data = useValue(liveDataAtom);
   const error = useValue(liveErrorAtom);
   const visible = useValue(paneVisibleAtom);
-  const expandedBlockId = useValue(expandedBlockAtom);
-  const copiedId = useValue(copiedIdAtom);
   useValue(localeOverrideAtom);
   useValue(appLocaleTickAtom);
 
@@ -1650,7 +1779,8 @@ function RadarPopoverCard({ close }) {
   const running = taskCounts.running ?? activeFlows.length;
   const blocked = taskCounts.blocked || 0;
   const queued = (taskCounts.ready || 0) + (taskCounts.todo || 0);
-  const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : "#6b7280";
+  const state = health(data, error);
+  const dotColor = state.color;
 
   return jsxs("div", {
     "data-chip-card-body": "team-radar",
@@ -1668,7 +1798,7 @@ function RadarPopoverCard({ close }) {
               }),
               jsx("span", {
                 style: { fontSize: "0.625rem", fontWeight: 650, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--ui-text-tertiary)" },
-                children: "Team Radar",
+                children: `Team Radar · ${state.label}`,
               }),
               data && data.board && boards.length <= 1 && jsx("code", {
                 className: "text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-(--ui-text-tertiary,#9ca3af) truncate",
@@ -1680,10 +1810,10 @@ function RadarPopoverCard({ close }) {
             className: "flex items-center gap-1 shrink-0",
             children: [
               boards.length > 1 && jsx("select", {
+                "aria-label": tx("Board", "Quadro"),
                 value: selectedBoard || (data && data.board) || "",
                 onChange: (e) => {
-                  selectedBoardAtom.set(e.target.value);
-                  pollLiveOnce(e.target.value);
+                  switchBoard(e.target.value);
                 },
                 className: "text-[10px] rounded border border-white/15 bg-black/25 px-1.5 py-0.5 max-w-[110px]",
                 children: boards.map((b) =>
@@ -1694,6 +1824,7 @@ function RadarPopoverCard({ close }) {
                 type: "button",
                 onClick: () => pollLiveOnce(),
                 title: tr("refreshNow"),
+                "aria-label": tr("refreshNow"),
                 className: "text-[11px] px-1.5 py-0.5 rounded border border-white/15 hover:bg-white/10 cursor-pointer",
                 children: "↻",
               }),
@@ -1702,7 +1833,7 @@ function RadarPopoverCard({ close }) {
         ],
       }),
 
-      jsxs("div", {
+      data && jsxs("div", {
         style: { padding: "0 12px 8px" },
         className: "flex flex-wrap gap-1 text-[10px]",
         children: [
@@ -1724,7 +1855,7 @@ function RadarPopoverCard({ close }) {
           }),
           (summary.fallback_count || alerts.length) > 0 && jsx("span", {
             className: "px-1.5 py-0.5 rounded-full border border-red-500/40 bg-red-500/15 text-red-300 font-semibold",
-            children: `!${summary.fallback_count || alerts.length} fb`,
+            children: `!${summary.fallback_count || alerts.length} ${tx("fb", "troca")}`,
           }),
         ],
       }),
@@ -1732,104 +1863,19 @@ function RadarPopoverCard({ close }) {
       jsxs("div", {
         style: { display: "flex", flexDirection: "column", gap: 8, padding: "2px 12px 10px", overflowY: "auto", minHeight: 0 },
         children: [
-          error && jsx("div", {
-            className: "text-[11px] rounded border border-red-500/40 bg-red-500/10 text-red-300 px-2 py-1.5",
-            children: `${tr("errorPrefix")}: ${error}`,
-          }),
-
-          activeFlows.length > 0
-            ? jsxs("section", {
-              className: "flex flex-col gap-1.5",
-              children: [
-                jsx("div", {
-                  className: "text-[10px] font-semibold uppercase tracking-wider text-emerald-400",
-                  children: `${tr("runningSection")} (${activeFlows.length})`,
-                }),
-                activeFlows.map((f) => jsx(DockedFlowCard, { flow: f }, `${f.profile}-${f.task_id}`)),
-              ],
-            })
-            : blockedList.length === 0 && jsx("div", {
-              className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.1)) bg-(--ui-surface-secondary,rgba(255,255,255,0.02)) px-2.5 py-3 text-center",
-              children: data ? tr("noActive") : tr("loading"),
-            }),
-
-          blockedList.length > 0 && jsxs("section", {
-            className: "flex flex-col gap-1.5",
-            children: [
-              jsx("div", {
-                className: "text-[10px] font-semibold uppercase tracking-wider text-amber-300",
-                children: `${tr("blockedSection")} (${blockedList.length})`,
-              }),
-              blockedList.slice(0, 5).map((bt) => {
-                const isOpen = expandedBlockId === bt.id;
-                return jsxs("div", {
-                  className: "rounded border border-amber-500/35 bg-amber-500/[0.06] p-2 flex flex-col gap-1.5",
-                  children: [
-                    jsxs("button", {
-                      type: "button",
-                      onClick: () => expandedBlockAtom.set(isOpen ? null : bt.id),
-                      className: "w-full text-left flex items-start justify-between gap-1.5 cursor-pointer",
-                      children: [
-                        jsxs("div", {
-                          className: "min-w-0 flex-1",
-                          children: [
-                            jsxs("div", {
-                              className: "flex items-center gap-1 text-[10px]",
-                              children: [
-                                jsx("span", { className: "font-semibold text-amber-300", children: bt.profile }),
-                                jsx("code", { className: "text-(--ui-text-tertiary,#9ca3af)", children: `#${bt.id}` }),
-                                bt.block_kind && jsx("span", { className: "px-1 rounded bg-amber-500/20 text-amber-200 text-[9px] uppercase", children: bt.block_kind }),
-                              ],
-                            }),
-                            jsx("div", { className: "text-[11px] font-medium leading-snug mt-0.5 break-words", children: bt.title || bt.id }),
-                          ],
-                        }),
-                        jsx("span", { className: "text-[10px] text-amber-300 shrink-0", children: isOpen ? "▾" : "▸" }),
-                      ],
-                    }),
-                    isOpen && jsxs("div", {
-                      className: "border-t border-amber-500/25 pt-1.5 flex flex-col gap-1.5 text-[10px]",
-                      children: [
-                        jsx("div", {
-                          className: "text-(--ui-text-secondary,#e5e7eb) leading-relaxed break-words",
-                          children: bt.block_reason || tr("noBlockReason"),
-                        }),
-                        jsx("div", {
-                          className: "flex justify-end",
-                          children: jsx("button", {
-                            type: "button",
-                            onClick: () => copyTextSafe(bt.id),
-                            className: "px-1.5 py-0.5 rounded border border-amber-500/35 text-amber-200 hover:bg-amber-500/15 cursor-pointer font-mono text-[10px]",
-                            children: copiedId === bt.id ? `✓ ${tr("copied")}` : `${tr("copyId")} #${bt.id}`,
-                          }),
-                        }),
-                      ],
-                    }),
-                  ],
-                }, bt.id);
-              }),
-            ],
-          }),
-
-          alerts.length > 0 && jsxs("section", {
-            className: "rounded border border-red-500/30 bg-red-500/[0.06] p-2 flex flex-col gap-1",
-            children: [
-              jsx("div", {
-                className: "text-[10px] font-semibold uppercase tracking-wider text-red-300",
-                children: `${tr("fallbacksSection")} (${alerts.length})`,
-              }),
-              alerts.slice(0, 3).map((sw, idx) =>
-                jsxs("div", {
-                  className: "text-[10px] flex items-center justify-between gap-1.5 truncate",
-                  children: [
-                    jsx("span", { className: "font-semibold truncate", children: sw.profile }),
-                    jsx("span", { className: "text-(--ui-text-tertiary,#9ca3af) font-mono truncate", children: `${sw.expected_model || "?"} → ${sw.actual_model || "?"}` }),
-                  ],
-                }, idx)
-              ),
-            ],
-          }),
-
+          error && jsx(ConnectionNotice, {error}),
+          !error && !data && tr("loading"),
+          activeFlows.map(f => jsxs("div", {
+            className: "flex flex-wrap justify-between gap-1 text-xs",
+            style: {overflowWrap: "anywhere"},
+            children: [jsx("strong", {children: f.profile}),
+              loopWarning(f.loop_reason) || (f.stalled ? tr("stalled") : f.high_burn ? tr("highBurn") :
+                f.model_status === "fallback" ? modeLabel("fallback") : tr("runningSection")),
+              jsx("span", {children: fmtDuration(f.elapsed_seconds)})],
+          }, `${f.profile}:${f.task_id}`)),
+          blockedList.map(bt => jsx("div", {className: "text-xs", children: `${bt.profile} · ${tr("blockedSection")} #${bt.id}`}, bt.id)),
+          data && !running && !blocked && tr("noActive"),
+          activeFlows.length > 0 && jsx("div", {className: "text-xs border-t pt-2", children: liveTotals(activeFlows)}),
           data && data.collected_at && jsx("div", {
             className: "text-[10px] font-mono text-(--ui-text-tertiary,#9ca3af) text-right",
             children: `${tr("updated")} ${fmtTs(data.collected_at)}`,
@@ -1876,11 +1922,10 @@ function RadarStatusChip() {
   const summary = (data && data.summary) || {};
   const running = summary.counts ? (summary.counts.running || 0) : (summary.active_workers || 0);
   const blocked = summary.counts ? (summary.counts.blocked || 0) : 0;
-  const fallback = summary.fallback_count || 0;
-  const label = data
-    ? `Radar ${running} ${tr("shortRun")}${blocked ? ` · ${blocked} ${tr("shortBlocked")}` : ""}${fallback ? ` !${fallback}` : ""}`
-    : "Radar";
-  const dotColor = running > 0 ? "#10b981" : blocked > 0 ? "#f59e0b" : null;
+  const state = health(data, useValue(liveErrorAtom));
+  const dotColor = state.color;
+  const label = data && state.level === "healthy" ? `Radar ${running} ${tr("shortRun")}` :
+    `Radar · ${state.label}${blocked ? ` · ${blocked} ${tr("shortBlocked")}` : ""}`;
 
   const chipButton = jsxs("button", {
     type: "button",
@@ -1926,16 +1971,536 @@ function RadarStatusChip() {
   });
 }
 
+// BEGIN alerts
+// Team Radar alert preferences (plugin-local) and notification transitions.
+const ALERT_PREFS_KEY = "alertPreferences";
+const ALERT_LIMITS = { stallSeconds: 180, totalTokens: 2_000_000, contextTokens: 160_000 };
+const alertPrefsAtom = atom({ ...ALERT_LIMITS });
+let alertStorage = null;
+let alertPrevious = null;
+
+function validAlertLimit(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function initAlerts(ctx) {
+  alertStorage = ctx?.storage;
+  alertPrevious = null;
+  let saved;
+  try { saved = alertStorage?.get(ALERT_PREFS_KEY, null); } catch { /* use defaults */ }
+  const prefs = {
+    ...ALERT_LIMITS,
+    notifications: {},
+    mutedProfiles: Array.isArray(saved?.mutedProfiles)
+      ? [...new Set(saved.mutedProfiles.filter((profile) => typeof profile === "string" && profile.length > 0))] : [],
+  };
+  for (const key of Object.keys(ALERT_LIMITS)) {
+    if (validAlertLimit(saved?.[key])) prefs[key] = saved[key];
+  }
+  for (const key of Object.keys(ALERT_LABELS)) {
+    prefs.notifications[key] = saved?.notifications?.[key] !== false;
+  }
+  alertPrefsAtom.set(prefs);
+}
+
+function storeAlertPrefs(patch) {
+  const prefs = { ...alertPrefsAtom.get(), ...patch };
+  alertPrefsAtom.set(prefs);
+  try { alertStorage?.set(ALERT_PREFS_KEY, prefs); } catch { /* keep session preferences */ }
+}
+
+function alertFlowFlags(flow, prefs) {
+  return {
+    stalled: flow.pid_alive === false ||
+      (Number.isFinite(flow.heartbeat_age_seconds) && flow.heartbeat_age_seconds >= prefs.stallSeconds),
+    high_burn: (Number.isFinite(flow.total_tokens) && flow.total_tokens >= prefs.totalTokens) ||
+      (Number.isFinite(flow.context_tokens) && flow.context_tokens >= prefs.contextTokens),
+  };
+}
+
+function applyThresholds(res) {
+  if (!res?.ok) return res;
+  const prefs = alertPrefsAtom.get();
+  const enrich = (flows) => flows.map((flow) => ({ ...flow, ...alertFlowFlags(flow, prefs) }));
+  return {
+    ...res,
+    active_flows: enrich(res.active_flows ?? []),
+    members: (res.members ?? []).map((member) => ({ ...member, active_flows: enrich(member.active_flows ?? []) })),
+  };
+}
+
+const ALERT_LABELS = {
+  stalled: ["Stalled", "Travado"],
+  fallback: ["Fallback", "Troca de modelo"],
+  blocked: ["Blocked", "Bloqueado"],
+  done: ["Task completed", "Tarefa concluída"],
+  subagent: ["Subagent started", "Subagente iniciado"],
+  highBurn: ["High token burn", "Alto consumo de tokens"],
+  possibleLoop: ["Possible loop", "Possível loop"],
+  allDone: ["All tasks done", "Todas as tarefas concluídas"],
+};
+
+function sendRadarAlert(kind, profile, body, tone) {
+  const prefs = alertPrefsAtom.get();
+  if (prefs.notifications?.[kind] === false || prefs.mutedProfiles?.includes(profile)) return;
+  const label = tx(...ALERT_LABELS[kind]);
+  const message = profile ? `${label} (${profile})` : label;
+  notifyOsSafe(`Team Radar · ${message}`, body);
+  if (tone) petSaySafe(`${message}: ${body}`, tone);
+}
+
+function alertFlowKey(flow) {
+  return JSON.stringify([flow.profile, flow.task_id, flow.session_id ?? flow.started_at ?? null]);
+}
+
+function alertFallbackKey(fallback) {
+  // A live fallback can appear later as a historical fallback without task_id.
+  return JSON.stringify([fallback.profile, fallback.actual_model,
+    fallback.when ?? fallback.session_id ?? fallback.task_id ?? null]);
+}
+
+function emitTransitionAlerts(res) {
+  if (!res?.ok) return;
+  const previous = alertPrevious;
+  alertPrevious = res;
+  if (!previous || previous.board !== res.board) return;
+
+  const fallbacks = new Set((previous.fallback_alerts ?? []).map(alertFallbackKey));
+  for (const row of res.fallback_alerts ?? []) {
+    const key = alertFallbackKey(row);
+    if (fallbacks.has(key)) continue;
+    fallbacks.add(key);
+    sendRadarAlert("fallback", row.profile, `${row.expected_model ?? "?"} → ${row.actual_model ?? "?"}`, "wait");
+  }
+
+  const prefs = alertPrefsAtom.get();
+  const oldFlows = new Map((previous.active_flows ?? []).map((flow) => [alertFlowKey(flow), flow]));
+  const childKey = (flow, child) => JSON.stringify([flow.profile, child.session_id]);
+  const children = new Set((previous.active_flows ?? []).flatMap((flow) =>
+    (flow.subagents ?? []).map((child) => childKey(flow, child))));
+  const currentFlows = new Set();
+  for (const flow of res.active_flows ?? []) {
+    const key = alertFlowKey(flow);
+    if (currentFlows.has(key)) continue;
+    currentFlows.add(key);
+    const old = oldFlows.get(key);
+    // Re-evaluate the baseline at current limits: editing a preference is not an event.
+    const before = old ? alertFlowFlags(old, prefs) : {};
+    const after = alertFlowFlags(flow, prefs);
+    const task = `#${flow.task_id}`;
+    if (after.stalled && !before.stalled) sendRadarAlert("stalled", flow.profile, task, "error");
+    if (after.high_burn && !before.high_burn) {
+      const tokens = flow.context_tokens >= prefs.contextTokens
+        ? tx(`${fmtTokens(flow.context_tokens)} context tokens`, `${fmtTokens(flow.context_tokens)} tokens de contexto`)
+        : tx(`${fmtTokens(flow.total_tokens)} total tokens`, `${fmtTokens(flow.total_tokens)} tokens no total`);
+      sendRadarAlert("highBurn", flow.profile, `${task} · ${tokens}`);
+    }
+    if (flow.loop_reason && !old?.loop_reason) sendRadarAlert("possibleLoop", flow.profile, task, "wait");
+    for (const child of flow.subagents ?? []) {
+      const childId = childKey(flow, child);
+      if (!child.session_id || children.has(childId)) continue;
+      children.add(childId);
+      sendRadarAlert("subagent", flow.profile, task);
+    }
+  }
+
+  const oldMembers = new Map((previous.members ?? []).map((member) => [member.profile, member]));
+  const blockedCount = (member) => member?.counts?.blocked || (member?.state === "blocked" ? 1 : 0);
+  for (const member of res.members ?? []) {
+    const count = blockedCount(member);
+    if (!count) continue;
+    const old = oldMembers.get(member.profile);
+    const oldIds = new Set((old?.blocked_tasks ?? []).map((task) => task.id));
+    const newIds = (member.blocked_tasks ?? []).filter((task) => task.id != null && !oldIds.has(task.id));
+    if (!newIds.length && count <= blockedCount(old)) continue;
+    const body = newIds.length === 1 ? `#${newIds[0].id}`
+      : tx(`${res.board} · Blocked tasks: ${count}`, `${res.board} · Tarefas bloqueadas: ${count}`);
+    sendRadarAlert("blocked", member.profile, body, "wait");
+  }
+
+  // Live reports the completed task count for the board, not by profile.
+  const done = (res.summary?.counts?.done ?? 0) - (previous.summary?.counts?.done ?? 0);
+  if (done > 0 && res.summary && previous.summary) {
+    const body = tx(`${res.board} · Tasks completed: ${done}`, `${res.board} · Tarefas concluídas: ${done}`);
+    sendRadarAlert("done", null, body);
+    if (res.summary.total_open === 0 && previous.summary.total_open > 0) {
+      sendRadarAlert("allDone", null, res.board, "info");
+    }
+  }
+}
+
+function AlertSettings({ data }) {
+  const prefs = useValue(alertPrefsAtom);
+  const muted = prefs.mutedProfiles ?? [];
+  const profiles = [...new Set([...muted, ...(data?.members ?? []).map((member) => member.profile)])]
+    .filter(Boolean).sort();
+  const [thresholdStatus, setThresholdStatus] = useState(null);
+  const group = { border: "1px solid var(--ui-stroke-secondary)", borderRadius: 8, margin: 0, minWidth: 0, padding: "8px 12px" };
+  const choices = { display: "flex", flexWrap: "wrap", columnGap: 20, rowGap: 4 };
+  const checkLabel = { display: "inline-flex", alignItems: "center", minHeight: 26, gap: 6, overflowWrap: "anywhere" };
+  const inputStyle = {
+    font: "inherit", color: "inherit", background: "transparent", border: "1px solid var(--ui-stroke-secondary)",
+    borderRadius: 5, padding: "4px 6px", maxWidth: "100%", boxSizing: "border-box",
+  };
+  const checkbox = (name, label, checked, onChange) => jsxs("label", {
+    style: checkLabel,
+    children: [jsx("input", { type: "checkbox", name, checked, onChange, style: { accentColor: "var(--ui-accent)" } }), label],
+  }, name);
+  const numberField = (name, label) => jsxs("label", {
+    style: { display: "grid", gap: 4, flex: "1 1 145px", minWidth: 0 },
+    children: [label, jsx("input", {
+      name, type: "number", inputMode: "numeric", required: true, min: 1, max: Number.MAX_SAFE_INTEGER, step: 1,
+      defaultValue: prefs[name], onChange: () => setThresholdStatus(null), style: { ...inputStyle, width: "100%" },
+    })],
+  });
+  const submit = (event) => {
+    event.preventDefault();
+    const limits = {};
+    for (const key of Object.keys(ALERT_LIMITS)) {
+      const value = event.currentTarget.elements.namedItem(key).valueAsNumber;
+      if (!validAlertLimit(value)) return; // Native constraint validation explains invalid input.
+      limits[key] = value;
+    }
+    storeAlertPrefs(limits);
+    setThresholdStatus("updated");
+  };
+  return jsxs("section", {
+    "aria-label": tx("Alert preferences", "Preferências de alertas"),
+    style: { display: "grid", gap: 12, fontSize: 13, color: "var(--ui-text-secondary)" },
+    children: [
+      jsxs("fieldset", { style: group, children: [
+        jsx("legend", { children: tx("Notifications", "Notificações") }),
+        jsx("div", { style: choices, children: Object.entries(ALERT_LABELS).map(([kind, label]) =>
+          checkbox(kind, tx(...label), prefs.notifications?.[kind] !== false, (event) => {
+            storeAlertPrefs({ notifications: { ...alertPrefsAtom.get().notifications, [kind]: event.currentTarget.checked } });
+          })) }),
+      ] }),
+      jsx("form", { onSubmit: submit, children: jsxs("fieldset", { style: group, children: [
+        jsx("legend", { children: tx("Alert thresholds", "Limites de alerta") }),
+        jsxs("div", { style: choices, children: [
+          numberField("stallSeconds", tx("Heartbeat timeout (seconds)", "Tempo sem sinal (segundos)")),
+          numberField("totalTokens", tx("Total tokens", "Total de tokens")),
+          numberField("contextTokens", tx("Context tokens", "Tokens de contexto")),
+        ] }),
+        jsxs("div", { style: { ...choices, alignItems: "center", marginTop: 8 }, children: [
+          jsx("button", { type: "submit", style: { ...inputStyle, minHeight: 28, cursor: "pointer" },
+            children: tx("Save thresholds", "Salvar limites") }),
+          jsx("span", { role: "status", children: thresholdStatus ? tx("Thresholds updated", "Limites atualizados") : "" }),
+        ] }),
+      ] }) }),
+      jsxs("fieldset", { style: group, children: [
+        jsx("legend", { children: tx("Mute profiles", "Silenciar perfis") }),
+        profiles.length ? jsx("div", { style: choices, children: profiles.map((profile) =>
+          checkbox(`mute-${profile}`, profile, muted.includes(profile), (event) => {
+            const current = new Set(alertPrefsAtom.get().mutedProfiles);
+            if (event.currentTarget.checked) current.add(profile);
+            else current.delete(profile);
+            storeAlertPrefs({ mutedProfiles: [...current] });
+          })) }) : jsx("p", { children: tx("No profiles on this board yet.", "Ainda não há perfis neste quadro.") }),
+        jsx("p", { style: { margin: "6px 0 0" }, children: tx(
+          "Muting a profile does not mute board-wide completion alerts.",
+          "Silenciar um perfil não silencia os alertas de conclusão do quadro.") }),
+      ] }),
+    ],
+  });
+}
+// END alerts
+
+// BEGIN insights
+// Historical activity and usage (shared by the full view and side pane).
+const insightsPanel = { border: "1px solid var(--ui-stroke-secondary, currentColor)", borderRadius: 8, padding: 10, minWidth: 0 };
+const insightsControls = { display: "flex", flexWrap: "wrap", gap: 8, alignItems: "end" };
+const insightsControl = { maxWidth: "100%", minHeight: 28, padding: "2px 6px", color: "inherit", background: "var(--ui-bg-elevated, Canvas)", border: "1px solid var(--ui-stroke-secondary, currentColor)", borderRadius: 4 };
+const insightsHeading = { fontSize: "1em", fontWeight: 600, margin: "0 0 6px" };
+const insightsLine = { display: "flex", flexWrap: "wrap", gap: "2px 8px", padding: "4px 0", borderBottom: "1px solid var(--ui-stroke-secondary, transparent)" };
+const insightsWrap = { overflowWrap: "anywhere" };
+const insightsLocale = () => tx("en-US", "pt-BR");
+
+function insightsLabel(text, control) {
+  return jsxs("label", { style: { display: "grid", gap: 2, minWidth: 0, maxWidth: "100%" }, children: [text, control] });
+}
+
+function insightsEventLabel(kind) {
+  switch (kind) {
+    case "claimed": return tx("Claimed", "Assumida");
+    case "started": return tx("Started", "Iniciada");
+    case "completed": return tx("Completed", "Concluída");
+    case "blocked": return tx("Blocked", "Bloqueada");
+    case "unblocked": return tx("Unblocked", "Desbloqueada");
+    case "created": return tx("Created", "Criada");
+    case "updated": return tx("Updated", "Atualizada");
+    case "reopened": return tx("Reopened", "Reaberta");
+    case "failed": return tx("Failed", "Falhou");
+    case "cancelled":
+    case "canceled": return tx("Cancelled", "Cancelada");
+    case "owner_admitted": return tx("Session linked", "Sessão vinculada");
+    default: return kind || tx("Event", "Evento");
+  }
+}
+
+function insightsDate(ts) {
+  return Number.isFinite(ts) && Math.abs(ts) <= 8.64e12 ? new Date(ts * 1000) : null;
+}
+
+function insightsActivity(events, scope) {
+  const newest = events.slice().sort((a, b) => b.ts - a.ts);
+  const firstPage = 20;
+  const time = new Intl.DateTimeFormat(insightsLocale(), { dateStyle: "short", timeStyle: "short" });
+  const list = entries => jsx("ol", {
+    style: { listStyle: "none", margin: 0, padding: 0 }, role: "list", children: entries.map(({ ts, profile, task_id, kind }, index) => {
+      const date = insightsDate(ts);
+      return jsxs("li", { style: { ...insightsLine, ...insightsWrap }, children: [
+        jsx("time", { dateTime: date.toISOString(), children: time.format(date) }),
+        jsx("strong", { children: insightsEventLabel(kind) }),
+        profile && jsx("span", { children: profile }),
+        task_id && jsx("code", { children: task_id }),
+      ] }, index);
+    }),
+  });
+  return jsxs("section", { style: insightsPanel, children: [
+    jsx("h3", { style: insightsHeading, children: tx("Activity timeline", "Linha do tempo") }),
+    newest.length ? list(newest.slice(0, firstPage)) : jsx("p", { children: tx("No activity for these filters.", "Nenhuma atividade para estes filtros.") }),
+    newest.length > firstPage && jsxs("details", { children: [
+      jsx("summary", { style: { paddingBlock: 5 }, children: tx("Older activity", "Atividades anteriores") }),
+      list(newest.slice(firstPage)),
+    ] }, scope),
+  ] });
+}
+
+const insightsFormats = new Map();
+function insightsFormat(value, kind, options) {
+  const locale = insightsLocale();
+  const key = `${locale}:${kind}`;
+  if (!insightsFormats.has(key)) insightsFormats.set(key, new Intl.NumberFormat(locale, options));
+  return insightsFormats.get(key).format(value);
+}
+const insightsNumber = value => insightsFormat(value, "count");
+const insightsMoney = value => insightsFormat(value, "usd", { style: "currency", currency: "USD", currencyDisplay: "code", maximumFractionDigits: 6 });
+const insightsSeconds = value => insightsFormat(value, "seconds", { style: "unit", unit: "second", unitDisplay: "short", maximumFractionDigits: 1 });
+const insightsValidMetric = value => Number.isFinite(value) && value >= 0;
+const insightsMetric = value => insightsValidMetric(value) ? value : 0;
+const insightsUnavailable = () => tx("Unavailable", "Indisponível");
+
+function insightsTotals() {
+  return { sessions: 0, tokens: 0, cost: 0, priced: 0, calls: 0, cache: 0, duration: 0, timed: 0 };
+}
+
+function insightsAdd(total, row) {
+  total.sessions++;
+  total.tokens += insightsMetric(row.tokens);
+  total.calls += insightsMetric(row.calls);
+  total.cache += insightsMetric(row.cache);
+  if (insightsValidMetric(row.cost)) {
+    total.cost += row.cost;
+    total.priced++;
+  }
+  if (insightsValidMetric(row.duration)) {
+    total.duration += row.duration;
+    total.timed++;
+  }
+  return total;
+}
+
+function insightsStats(total) {
+  const fields = [
+    [tx("Estimated cost", "Custo estimado"), total.priced ? insightsMoney(total.cost) : insightsUnavailable()],
+    [tx("Sessions", "Sessões"), insightsNumber(total.sessions)],
+    [tx("Tokens", "Tokens"), insightsNumber(total.tokens)],
+    [tx("API calls", "Chamadas de API"), insightsNumber(total.calls)],
+    [tx("Cached tokens", "Tokens em cache"), insightsNumber(total.cache)],
+    [tx("Recorded duration", "Duração registrada"), total.timed ? insightsSeconds(total.duration) : insightsUnavailable()],
+  ];
+  if (total.priced < total.sessions) {
+    fields.push([tx("Sessions without a cost estimate", "Sessões sem estimativa de custo"), insightsNumber(total.sessions - total.priced)]);
+  }
+  return jsx("dl", { style: { display: "flex", flexWrap: "wrap", gap: "4px 14px", margin: 0 }, children: fields.map(([label, value]) => jsxs("div", {
+    style: insightsWrap,
+    children: [jsx("dt", { children: label }), jsx("dd", { style: { margin: 0, fontWeight: 600 }, children: value })],
+  }, label)) });
+}
+
+function insightsCompare(rows, field, title, unnamed) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row[field] || null;
+    groups.set(key, insightsAdd(groups.get(key) || insightsTotals(), row));
+  }
+  const sorted = [...groups].sort(([a, left], [b, right]) => right.tokens - left.tokens || (a || unnamed).localeCompare(b || unnamed, insightsLocale()));
+  return jsxs("section", { style: insightsPanel, children: [
+    jsx("h3", { style: insightsHeading, children: title }),
+    jsx("ul", { role: "list", style: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 6 }, children: sorted.map(([name, total]) => jsxs("li", {
+      style: { borderTop: "1px solid var(--ui-stroke-secondary, transparent)", paddingTop: 4, ...insightsWrap },
+      children: [jsx("h4", { style: { ...insightsHeading, marginBottom: 3 }, children: name || unnamed }), insightsStats(total)],
+    }, name ? `name:${name}` : "unknown")) }),
+  ] });
+}
+
+function insightsDaily(rows, at, days) {
+  const dayMs = 86400000;
+  const first = Math.floor((at - days * dayMs) / dayMs);
+  const last = Math.floor(at / dayMs);
+  const bins = Array.from({ length: last - first + 1 }, insightsTotals);
+  for (const row of rows) {
+    const day = Math.floor(row.ts / 86400) - first;
+    if (bins[day]) insightsAdd(bins[day], row);
+  }
+  const maxTokens = Math.max(1, ...bins.map(bin => bin.tokens));
+  const formatDate = new Intl.DateTimeFormat(insightsLocale(), { day: "numeric", month: "short", timeZone: "UTC" });
+  return jsxs("section", { style: insightsPanel, children: [
+    jsx("h3", { style: insightsHeading, children: tx("Daily usage (UTC)", "Uso diário (UTC)") }),
+    jsx("p", { style: { margin: "0 0 6px" }, children: tx("Bars show tokens by session start date. The first and last dates may be partial days.", "As barras mostram tokens pela data de início da sessão. O primeiro e o último dia podem estar incompletos.") }),
+    jsx("ol", { role: "list", style: { listStyle: "none", margin: 0, padding: 0 }, children: bins.map((bin, index) => {
+      const date = new Date((first + index) * dayMs);
+      const shortDate = date.toISOString().slice(0, 10);
+      const cost = bin.priced ? insightsMoney(bin.cost) : insightsUnavailable();
+      return jsxs("li", { style: { paddingBlock: 4 }, children: [
+        jsxs("div", { style: { display: "flex", flexWrap: "wrap", gap: "2px 9px" }, children: [
+          jsx("time", { dateTime: shortDate, style: { fontWeight: 600 }, children: formatDate.format(date) }),
+          jsx("span", { children: `Tokens: ${insightsNumber(bin.tokens)}` }),
+          jsx("span", { children: bin.sessions ? tx(`Estimated cost: ${cost}`, `Custo estimado: ${cost}`) : tx("No sessions", "Sem sessões") }),
+        ] }),
+        jsx("div", { "aria-hidden": true, style: { marginTop: 2, height: 4, borderRadius: 3, background: "var(--ui-stroke-secondary, transparent)" }, children:
+          jsx("div", { style: { height: "100%", width: `${100 * bin.tokens / maxTokens}%`, background: "var(--ui-text-secondary, currentColor)", borderRadius: 3 } }),
+        }),
+      ] }, shortDate);
+    }) }),
+  ] }, "daily");
+}
+
+function insightsUsage(rows, at, days) {
+  return [
+    jsxs("section", { style: insightsPanel, children: [
+      jsx("h3", { style: insightsHeading, children: tx("Usage summary", "Resumo de uso") }),
+      rows.length ? insightsStats(rows.reduce(insightsAdd, insightsTotals())) : jsx("p", { children: tx("No usage for these filters.", "Nenhum uso para estes filtros.") }),
+      jsx("p", { style: { margin: "6px 0 0" }, children: tx("Cost is an estimate, not a bill. Totals include only available estimates.", "O custo é uma estimativa, não uma fatura. Os totais incluem apenas as estimativas disponíveis.") }),
+    ] }, "summary"),
+    rows.length > 0 && insightsDaily(rows, at, days),
+    rows.length > 0 && jsxs("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 250px), 1fr))", gap: 8 }, children: [
+      insightsCompare(rows, "model", tx("By model", "Por modelo"), tx("Unknown model", "Modelo desconhecido")),
+      insightsCompare(rows, "profile", tx("By agent", "Por agente"), tx("Unknown agent", "Agente desconhecido")),
+    ] }, "compare"),
+  ];
+}
+
+function insightsCsvText(raw) {
+  if (typeof raw !== "string") return "";
+  // Detect formulas even after whitespace, invisible characters or wide variants.
+  const prefix = /^[\s\p{Cc}\p{Cf}]*[=+\-@]/u.test(raw.normalize("NFKC")) || /^[\t\r\n]/.test(raw) ? "'" : "";
+  const cell = raw.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/"/g, '""');
+  return `"${prefix}${cell}"`;
+}
+
+function insightsDownload(tab, rows, board, partial) {
+  const usage = tab === "usage";
+  const number = value => insightsValidMetric(value) ? String(value) : "";
+  const header = "timestamp_utc,project,partial,agent,task_id," + (usage ? "model,tokens,estimated_cost_usd,api_calls,cached_tokens,duration_seconds" : "event");
+  const lines = rows.slice().sort((a, b) => b.ts - a.ts).map(row => [
+    insightsCsvText(insightsDate(row.ts).toISOString()), insightsCsvText(board), partial ? "1" : "0", insightsCsvText(row.profile), insightsCsvText(row.task_id),
+    ...(usage ? [insightsCsvText(row.model), ...[row.tokens, row.cost, row.calls, row.cache, row.duration].map(number)] : [insightsCsvText(row.kind)]),
+  ].join(","));
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(new Blob(["\uFEFF", [header, ...lines].join("\r\n"), "\r\n"], { type: "text/csv;charset=utf-8" }));
+  try {
+    link.href = url;
+    link.download = usage ? "radar-usage.csv" : "radar-activity.csv";
+    link.hidden = true;
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+function Insights({ tab, board, demo }) {
+  const [days, setDays] = useState(7);
+  const [refresh, setRefresh] = useState(0);
+  const [request, setRequest] = useState(null);
+  const [agentFilter, setAgentFilter] = useState(null);
+  const [exportError, setExportError] = useState(null);
+  const isDemo = demo != null;
+  const query = JSON.stringify([board, days, refresh]);
+  useEffect(() => {
+    if (isDemo) {
+      setRequest(null);
+      return;
+    }
+    let active = true;
+    const at = Date.now();
+    setRequest({ query, at });
+    async function load() {
+      try {
+        const res = await _ctx.rest(`/history?${board ? `board=${encodeURIComponent(board)}&` : ""}days=${days}`);
+        if (!res?.ok || (board && res.board !== board) || !Array.isArray(res.events) || !Array.isArray(res.usage)) {
+          throw new Error("Invalid history response");
+        }
+        if (active) setRequest({ query, at, data: res });
+      } catch {
+        if (active) setRequest({ query, at, error: true });
+      }
+    }
+    load();
+    return () => { active = false; };
+  }, [query, isDemo]);
+  const current = request?.query === query ? request : null;
+  const data = isDemo ? demo : current?.data;
+  const at = isDemo ? Date.now() : current?.at;
+  const inWindow = row => row && insightsDate(row.ts) && (!isDemo || (row.ts >= at / 1000 - days * 86400 && row.ts <= at / 1000));
+  const events = (data?.events || []).filter(inWindow);
+  const usage = (data?.usage || []).filter(inWindow);
+  const agents = [...new Set([...events, ...usage].map(row => row.profile).filter(Boolean))].sort((a, b) => a.localeCompare(b, insightsLocale()));
+  const agent = agentFilter?.board === board && agents.includes(agentFilter.profile) ? agentFilter.profile : "";
+  const rows = tab === "usage" ? usage : events;
+  const filtered = agent ? rows.filter(row => row.profile === agent) : rows;
+  const exportKey = JSON.stringify([query, tab, agent, isDemo]);
+  const agentLabel = tx("Agent", "Agente");
+  const periodLabel = tx("Period", "Período");
+  const error = !isDemo && current?.error;
+  const status = error ? tx("Unable to load history. Select Refresh to try again.", "Não foi possível carregar o histórico. Selecione Atualizar para tentar novamente.")
+    : !data ? tx("Loading history…", "Carregando histórico…")
+    : data.partial ? tx("Partial history: some records may be missing.", "Histórico parcial: alguns registros podem estar ausentes.") : "";
+
+  return jsxs("div", { style: { display: "grid", gap: 8, fontSize: "0.8rem", minWidth: 0 }, children: [
+    jsxs("div", { style: insightsControls, children: [
+      insightsLabel(periodLabel, jsx("select", {
+        "aria-label": periodLabel, style: insightsControl, value: days,
+        onChange: e => setDays(Number(e.target.value)),
+        children: [1, 7, 14, 30].map(n => jsx("option", { value: n, children: n === 1 ? tx("Last 24 hours", "Últimas 24 horas") : tx(`Last ${n} days`, `Últimos ${n} dias`) }, n)),
+      })),
+      insightsLabel(agentLabel, jsxs("select", {
+        "aria-label": agentLabel, style: insightsControl, value: agent, disabled: !data,
+        onChange: e => setAgentFilter({ board, profile: e.target.value }),
+        children: [jsx("option", { value: "", children: tx("All agents", "Todos os agentes") }), ...agents.map(profile => jsx("option", { value: profile, children: profile }, profile))],
+      })),
+      !isDemo && jsx("button", { type: "button", style: insightsControl, onClick: () => setRefresh(n => n + 1), children: tx("Refresh", "Atualizar") }),
+      jsx("button", { type: "button", style: insightsControl, disabled: !filtered.length, onClick: () => {
+        try {
+          insightsDownload(tab, filtered, board || data?.board, data?.partial);
+          setExportError(null);
+        } catch {
+          setExportError(exportKey);
+        }
+      }, children: tx("Export CSV", "Exportar CSV") }),
+    ] }),
+    jsxs("div", { style: insightsWrap, children: [tx("Project: ", "Projeto: "), jsx("strong", { children: board || data?.board || tx("Default board", "Quadro padrão") })] }),
+    jsxs("div", { role: "status", children: [status, exportError === exportKey && jsx("div", { children: tx("Unable to export CSV. Select Export CSV to try again.", "Não foi possível exportar o CSV. Selecione Exportar CSV para tentar novamente.") })] }),
+    data && tab === "activity" && insightsActivity(filtered, exportKey),
+    data && tab === "usage" && insightsUsage(filtered, at, days),
+  ] });
+}
+// END insights
+
 export default {
   id: ID,
   name: "Team Radar",
   defaultEnabled: true,
   register(ctx) {
     _ctx = ctx;
+    initAlerts(ctx);
     let disposeLocaleWatch = null;
     try {
       if (ctx.i18n && typeof ctx.i18n.register === "function") {
-        ctx.i18n.register(I18N_BUNDLES);
+        ctx.i18n.register(REGISTERED_I18N_BUNDLES);
       }
       if (ctx.i18n && typeof ctx.i18n.onLocaleChange === "function") {
         disposeLocaleWatch = ctx.i18n.onLocaleChange(() => {

@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 import importlib.util
@@ -105,6 +106,103 @@ class TestTeamRadarCollector(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def _loop_flow(self):
+        return collect_team_radar(board="demo", hermes_home=self.home)["active_flows"][0]
+
+    def _add_tool_calls(self, arguments):
+        with closing(sqlite3.connect(self.home / "profiles" / "agent-a" / "state.db")) as conn, conn:
+            for arg in arguments:
+                calls = json.dumps([{"function": {"name": "read_file", "arguments": arg}}])
+                conn.execute("INSERT INTO messages(session_id, role, tool_calls, timestamp) VALUES ('sess_live_1', 'assistant', ?, ?)",
+                             (calls, time.time()))
+
+    def test_identical_recent_tool_calls_signal_repeat_without_exposing_args(self):
+        self._add_tool_calls(['{"path":"PRIVATE_ARG","offset":1}', '{"offset":1,"path":"PRIVATE_ARG"}',
+                              '{"path":"PRIVATE_ARG","offset":1}'])
+        flow = self._loop_flow()
+        self.assertEqual(flow.get("loop_reason"), "repeat")
+        self.assertNotIn("PRIVATE_ARG", json.dumps(flow))
+
+    def test_same_tool_with_different_arguments_is_not_a_loop(self):
+        self._add_tool_calls([json.dumps({"offset": i}) for i in range(5)])
+        self.assertIn("loop_reason", self._loop_flow())
+        self.assertIsNone(self._loop_flow()["loop_reason"])
+
+    def test_unlinked_profile_session_does_not_create_board_loop(self):
+        self._add_tool_calls(['{"path":"x"}'] * 3)
+        (self.board_dir / "logs" / "t_1.log").unlink()
+        self.assertIn("loop_reason", self._loop_flow())
+        self.assertIsNone(self._loop_flow()["loop_reason"])
+
+    def test_repeated_tool_errors_signal_error_without_exposing_tool_result(self):
+        with closing(sqlite3.connect(self.home / "profiles" / "agent-a" / "state.db")) as conn, conn:
+            conn.execute("ALTER TABLE messages ADD COLUMN content TEXT")
+            for i in range(3):
+                calls = json.dumps([{"function": {"name": "terminal", "arguments": {"retry": i}}}])
+                conn.execute("INSERT INTO messages(session_id, role, tool_calls, timestamp) VALUES ('sess_live_1', 'assistant', ?, ?)",
+                             (calls, time.time()))
+                conn.execute("INSERT INTO messages(session_id, role, tool_name, content, timestamp) VALUES ('sess_live_1', 'tool', 'terminal', ?, ?)",
+                             ('{\"exit_code\":2,\"output\":\"PRIVATE_ERROR\"}', time.time()))
+        flow = self._loop_flow()
+        self.assertEqual(flow["loop_reason"], "error")
+        self.assertNotIn("PRIVATE_ERROR", json.dumps(flow))
+        with closing(sqlite3.connect(self.home / "profiles" / "agent-a" / "state.db")) as conn, conn:
+            conn.execute("INSERT INTO messages(session_id, role, content, timestamp) VALUES ('sess_live_1', 'assistant', 'finished', ?)",
+                         (time.time(),))
+        self.assertIsNone(self._loop_flow()["loop_reason"])
+
+    def test_many_calls_with_high_input_but_no_output_or_tools_signal_burn(self):
+        now = time.time()
+        with closing(sqlite3.connect(self.board_dir / "kanban.db")) as conn, conn:
+            conn.execute("UPDATE tasks SET started_at = ? WHERE id = 't_1'", (int(now) - 300,))
+        db = self.home / "profiles" / "agent-a" / "state.db"
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("ALTER TABLE sessions ADD COLUMN input_tokens INTEGER")
+            conn.execute("ALTER TABLE sessions ADD COLUMN output_tokens INTEGER")
+            conn.execute("ALTER TABLE sessions ADD COLUMN api_call_count INTEGER")
+            conn.execute("UPDATE sessions SET started_at = ?, input_tokens = 2000000, output_tokens = 0, "
+                         "tool_call_count = 0, api_call_count = 12 WHERE id = 'sess_live_1'", (now - 290,))
+            conn.execute("DELETE FROM messages WHERE session_id = 'sess_live_1'")
+        self.assertEqual(self._loop_flow()["loop_reason"], "burn")
+        with closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("UPDATE sessions SET output_tokens = 10000, tool_call_count = 5 WHERE id = 'sess_live_1'")
+        self.assertIsNone(self._loop_flow()["loop_reason"])
+
+    def test_recent_consecutive_spawn_failures_for_current_task_signal_restarts(self):
+        now = int(time.time())
+        with closing(sqlite3.connect(self.board_dir / "kanban.db")) as conn, conn:
+            conn.execute("UPDATE tasks SET current_run_id = 4 WHERE id = 't_1'")
+            conn.executemany('INSERT INTO task_runs VALUES (?, ?, ?, ?, NULL, ?, ?, NULL, ?)', [
+                (1, 't_1', 'agent-a', 'failed', now - 120, now - 110, 'spawn_failed'),
+                (2, 't_1', 'agent-a', 'failed', now - 100, now - 90, 'spawn_failed'),
+                (3, 't_1', 'agent-a', 'failed', now - 75, now - 65, 'spawn_failed'),
+                (4, 't_1', 'agent-a', 'running', now - 30, None, None),
+                (5, 't_2', 'agent-b', 'failed', now - 20, now - 10, 'spawn_failed'),
+            ])
+        self.assertEqual(self._loop_flow()["loop_reason"], "restarts")
+        with closing(sqlite3.connect(self.board_dir / "kanban.db")) as conn, conn:
+            conn.execute("UPDATE task_runs SET outcome = 'completed' WHERE id = 2")
+        self.assertIsNone(self._loop_flow()["loop_reason"])
+
+    def test_current_board_owner_marker_links_live_loop_without_worker_log(self):
+        (self.board_dir / "logs" / "t_1.log").unlink()
+        self._add_tool_calls(['{"path":"x"}'] * 3)
+        with closing(sqlite3.connect(self.board_dir / "kanban.db")) as conn, conn:
+            conn.execute("CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, run_id INTEGER, kind TEXT, "
+                         "payload TEXT, created_at INTEGER)")
+            conn.execute("INSERT INTO task_events VALUES (1, 't_1', 1, 'owner_admitted', ?, ?)",
+                         ('{"session_id":"sess_live_1"}', int(time.time()) - 20))
+        self.assertEqual(self._loop_flow()["loop_reason"], "repeat")
+
+    def test_live_loop_gracefully_handles_missing_message_and_run_tables(self):
+        for path, table in ((self.home / "profiles" / "agent-a" / "state.db", "messages"),
+                            (self.board_dir / "kanban.db", "task_runs")):
+            with closing(sqlite3.connect(path)) as conn, conn:
+                conn.execute(f"DROP TABLE {table}")
+        flow = self._loop_flow()
+        self.assertEqual(flow["actual_model"], "fallback-grok")
+        self.assertIsNone(flow["loop_reason"])
 
     def test_detects_live_fallback_tools_and_subagents(self) -> None:
         data = collect_team_radar(board="demo", hermes_home=self.home)
@@ -253,6 +351,18 @@ class TestTeamRadarCollector(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertIn("not found", res["error"])
 
+    def test_invalid_profile_names_never_reach_disk_lookup(self):
+        db = sqlite3.connect(self.board_dir / 'kanban.db')
+        try:
+            db.execute('UPDATE tasks SET assignee=?', ('../outside',))
+            db.execute('INSERT INTO task_runs(id,task_id,profile) VALUES(?,?,?)',
+                       (5, 't_1', 'bad/profile'))
+            db.commit()
+        finally:
+            db.close()
+        data = collect_team_radar(board='demo', hermes_home=self.home)
+        self.assertEqual(data['members'], [])
+
     def test_resolves_active_home_per_call_via_hermes_constants(self) -> None:
         import types
         from unittest import mock
@@ -285,6 +395,13 @@ class TestTeamRadarCollector(unittest.TestCase):
             self.assertIn("Em execução agora:", pt_out)
             self.assertIn("Modelo: FALLBACK fallback-grok (esperado: primary-model)", pt_out)
             self.assertIn("Equipe:", pt_out)
+            for label in ("quadro", "prontas:", "Tarefa:", "Ferramentas (", "bloqueadas="):
+                self.assertIn(label, pt_out)
+            self.assertNotIn("[WORKING]", pt_out)
+            self.assertIn("Sem conexão", format_radar_text({'ok': False}, locale='pt'))
+            self.assertIn('concluídas', format_radar_text(data, locale='pt'))
+            self.assertIn("Quadro não encontrado", format_radar_text(
+                {"ok": False, "error": "Kanban board 'demo' not found"}, locale="pt-BR"))
             self.assertIn("Alertas de fallback (últimas 24h):", pt_out)
             self.assertIn("Uso: /radar", radar_command("help lang=pt"))
 
@@ -293,6 +410,10 @@ class TestTeamRadarCollector(unittest.TestCase):
 
         dash_js = (_ROOT / "dashboard" / "dist" / "index.js").read_text(encoding="utf-8")
         self.assertIn("SDK.fetchJSON", dash_js)
+        self.assertIn("SDK.authedFetch", dash_js)
+        self.assertIn('kpiBlocked: "Bloqueadas"', dash_js)
+        self.assertIn('kpiReady: "Prontas"', dash_js)
+        self.assertIn('area: TITLEBAR_AREAS.right', (_ROOT / 'desktop/plugin.js').read_text(encoding='utf-8'))
         self.assertIsNone(re.search(r"(?<![A-Za-z0-9_.])fetch\s*\(", dash_js))
         self.assertIn('title: "Team Radar"', dash_js)
         self.assertIn('kpiWorking: "Working now"', dash_js)

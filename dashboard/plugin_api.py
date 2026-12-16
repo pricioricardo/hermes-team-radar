@@ -27,3 +27,8 @@ def get_boards():
 @router.get("/live")
 def get_live_radar(board: Optional[str] = Query(None)):
     return _collector.collect_team_radar(board=board)
+
+
+@router.get("/history")
+def get_history(board: Optional[str] = Query(None), days: int = Query(7, ge=1, le=30)):
+    return _collector.collect_history(board=board, days=days)

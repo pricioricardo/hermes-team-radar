@@ -1,6 +1,6 @@
 manifest_version: 2
 name: hermes-team-radar
-version: 0.3.1
+version: 0.4.0
 requires_hermes: ">=0.23.0"
 description: "Live read-only team radar for Hermes Kanban boards: active workers, real vs. fallback models & providers, subagents, session tokens, stall/burn alerts, and expandable block details via /radar and Desktop docked pane."
 author: pricioricardo
