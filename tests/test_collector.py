@@ -393,16 +393,16 @@ class TestTeamRadarCollector(unittest.TestCase):
 
             pt_out = format_radar_text(data, locale="pt")
             self.assertIn("Em execução agora:", pt_out)
-            self.assertIn("Modelo: FALLBACK fallback-grok (esperado: primary-model)", pt_out)
+            self.assertIn("Modelo: TROCA DE MODELO fallback-grok (esperado: primary-model)", pt_out)
             self.assertIn("Equipe:", pt_out)
             for label in ("quadro", "prontas:", "Tarefa:", "Ferramentas (", "bloqueadas="):
                 self.assertIn(label, pt_out)
             self.assertNotIn("[WORKING]", pt_out)
-            self.assertIn("Sem conexão", format_radar_text({'ok': False}, locale='pt'))
+            self.assertIn("Não foi possível ler o quadro selecionado", format_radar_text({'ok': False}, locale='pt'))
             self.assertIn('concluídas', format_radar_text(data, locale='pt'))
-            self.assertIn("Quadro não encontrado", format_radar_text(
+            self.assertIn("Quadro 'demo' não encontrado", format_radar_text(
                 {"ok": False, "error": "Kanban board 'demo' not found"}, locale="pt-BR"))
-            self.assertIn("Alertas de fallback (últimas 24h):", pt_out)
+            self.assertIn("Alertas de troca de modelo (últimas 24h):", pt_out)
             self.assertIn("Uso: /radar", radar_command("help lang=pt"))
 
     def test_dashboard_uses_sdk_authed_fetch_and_english_default(self) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from datetime import datetime
 from typing import Any, Optional
 
@@ -43,14 +44,14 @@ _MESSAGES: dict[str, dict[str, str]] = {
     },
     "pt": {
         "unknown_error": "Erro desconhecido",
-        "invalid_board": "Sem conexão",
+        "invalid_board": "Não foi possível ler o quadro selecionado",
         "available_boards": " Quadros disponíveis: {boards}",
         "header": (
             "Team Radar — quadro `{board}` | ativos: {active} | "
             "prontas: {ready} | a fazer: {todo} | bloqueadas: {blocked} | concluídas: {done}"
         ),
         "running_now": "Em execução agora:",
-        "fallback_expected": "FALLBACK {model} (esperado: {expected})",
+        "fallback_expected": "TROCA DE MODELO {model} (esperado: {expected})",
         "no_tool_calls": "nenhuma chamada de ferramenta",
         "no_pid": "sem pid",
         "dead": " (MORTO)",
@@ -62,7 +63,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "sub_done": "concluído",
         "no_active_agents": "Nenhum agente executando tarefas no momento.",
         "team_header": "Equipe:",
-        "fallback_alerts": "Alertas de fallback (últimas 24h):",
+        "fallback_alerts": "Alertas de troca de modelo (últimas 24h):",
         "live_tag": "AO VIVO",
         "usage": (
             "Uso: /radar [quadro] [json] [lang=en|pt] | /radar boards\n"
@@ -123,7 +124,10 @@ def format_radar_text(data: dict[str, Any], locale: Optional[str] = None) -> str
         hint = _t(loc, "available_boards", boards=", ".join(boards)) if boards else ""
         error = data.get("error") or _t(loc, "unknown_error")
         if loc == "pt":
-            if error.startswith("Kanban board "):
+            m = re.match(r"Kanban board '([^']*)' not found", error)
+            if m:
+                error = f"Quadro '{m.group(1)}' não encontrado"
+            elif error.startswith("Kanban board "):
                 error = "Quadro não encontrado"
             elif error.startswith("Could not open"):
                 error = "Não foi possível abrir o banco do quadro"

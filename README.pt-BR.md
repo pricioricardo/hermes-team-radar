@@ -16,7 +16,7 @@ Veja workers ativos, fallbacks silenciosos de modelo, processos travados, consum
 
 <br/>
 
-![Tour do Hermes Team Radar: painel acoplado, página completa, demo e preferências de alerta](docs/images/radar-tour.gif)
+![Tour do Hermes Team Radar: painel acoplado, página completa, demo e preferências de alerta](docs/images/radar-tour.pt-BR.gif)
 
 </div>
 
@@ -227,7 +227,7 @@ Possíveis loops são **heurísticas, não provas**. Elas nunca fazem o plugin p
 
 A detecção de loop usa a sessão ativa vinculada. Uma sessão é vinculada por um marcador de evento `owner_admitted` para a tarefa/execução atual, depois pela última linha `Session:` ou `session_id:` no log do worker e, por fim, pela sessão recente mais próxima com `source = 'kanban'`. A evidência de loop nunca inclui argumentos de ferramentas nem conteúdo de saída de ferramentas.
 
-### Alertas de fallback
+### Alertas de troca de modelo (fallback)
 
 - Alertas de fallback ativos são criados quando o modelo real de um fluxo em execução difere da sobrescrita da tarefa ou do modelo configurado do perfil. Eles incluem `expected_model`, `actual_model`, ID da tarefa e horário de início da sessão, e são marcados como `live`.
 - Alertas de fallback históricos examinam até 10 sessões recentes com `source = 'kanban'` iniciadas nas últimas 24 horas cujo modelo difere do modelo configurado do perfil.
