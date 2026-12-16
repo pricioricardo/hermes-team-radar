@@ -2,9 +2,7 @@
 
 All notable changes to this project are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.4.0] - 2026-12-16 — local unreleased candidate
-
-Status: local candidate on `feature/radar-040`. Not published as a GitHub release, not added to the Hermes plugin catalog, and not merged. The `v0.3.0` tag and the catalog still point to older versions; no release asset exists for 0.4.0.
+## [0.4.0] - 2026-12-16
 
 ### Added
 
@@ -20,9 +18,10 @@ Status: local candidate on `feature/radar-040`. Not published as a GitHub releas
 
 ### Changed
 
-- Builds on the **v0.3.1 catalog state** (latest committed work): the manifest stays `manifest_version: 2`, `requires_hermes: ">=0.23.0"`, `provides_commands: [radar]`, `provides_tools: []`, with no core overrides.
-- Installation guidance targets the local clone rather than a catalog or pipe-to-shell installer; gateway plugin and Desktop UI must be updated as a matching pair.
-- The dock now starts in `Hidden` on devices with no stored preference in this candidate.
+- Builds on 0.3.1: the manifest stays `manifest_version: 2`, `requires_hermes: ">=0.23.0"`, `provides_commands: [radar]`, `provides_tools: []`, with no core overrides.
+- Installation instructions use a clone of the `v0.4.0` tag (no pipe-to-shell installer); the gateway plugin and Desktop UI must be updated as a matching pair.
+- pt-BR wording: "fallback" is shown as "troca de modelo" in the Desktop, Dashboard, and `/radar` output; README.pt-BR.md and a pt-BR tour GIF were added.
+- The dock now starts in `Hidden` on devices with no stored preference.
 
 ### Fixed
 
@@ -31,7 +30,7 @@ Status: local candidate on `feature/radar-040`. Not published as a GitHub releas
 
 ### Upgrades
 
-- Install from a local clone and run `./install.sh`; do not expect a 0.4.0 release asset or catalog entry.
+- Install from the `v0.4.0` tag and run `./install.sh`, or update through the Hermes plugin catalog once the 0.4.0 entry is merged.
 - Update the gateway plugin and the Desktop UI together — a `0.4.0` Desktop requires the matching `0.4.0` `/history` endpoint, otherwise history fails to load while live overview may still work.
 - Restart `hermes dashboard` and reload desktop plugins after installing; verify with `hermes radar --boards` and `hermes radar --board default`.
 
@@ -43,7 +42,7 @@ Status: local candidate on `feature/radar-040`. Not published as a GitHub releas
 
 ### Verification
 
-- Python collector and history tests: `python3 -m unittest discover -s tests -p 'test_*.py' -v` — 26 tests passed locally.
-- JavaScript tests: `node --test tests/*.mjs` — 42 tests passed locally (health priority, demo isolation, polling guards, dock/status behavior, alerts, history UI).
-- Desktop syntax: `node --input-type=module --check < desktop/plugin.js` — passed locally.
-- `hermes plugins validate .` is available when the Hermes CLI is installed; no CI result is claimed here.
+- Python collector and history tests: `python3 -m unittest discover -s tests -p 'test_*.py' -v` — 26 tests pass.
+- JavaScript tests: `node --test tests/*.mjs` — 42 tests pass (health priority, demo isolation, polling guards, dock/status behavior, alerts, history UI).
+- Desktop syntax: `node --input-type=module --check < desktop/plugin.js` — passes.
+- `hermes plugins validate .` and `hermes plugins doctor .` pass.

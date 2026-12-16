@@ -8,7 +8,7 @@
 
 Veja workers ativos, fallbacks silenciosos de modelo, processos travados, consumo de tokens, subagentes, tarefas bloqueadas e a atividade recente da equipe em um só lugar — sem modificar o núcleo do Hermes.
 
-[![Version: 0.4.0 local candidate](https://img.shields.io/badge/version-0.4.0%20local%20candidate-f59e0b?style=flat-square)](#status-de-lançamento)
+[![Versão: 0.4.0](https://img.shields.io/badge/vers%C3%A3o-0.4.0-10b981?style=flat-square)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes%20Plugin-v2%20Manifest-6366f1?style=flat-square)](plugin.yaml)
 [![SQLite Read-Only](https://img.shields.io/badge/SQLite-read--only%20(%3Fmode%3Dro)-14b8a6?style=flat-square)](#privacidade-segurança-e-acesso-somente-leitura)
@@ -39,11 +39,10 @@ O mesmo coletor alimenta o **plugin Desktop** (painel lateral acoplado, página 
 
 ## Status de lançamento
 
-Este estado do repositório é o **candidato local 0.4.0** na branch `feature/radar-040`.
+A versão atual é a **0.4.0** (tag `v0.4.0`). Veja o [CHANGELOG.md](CHANGELOG.md) para o que mudou desde a 0.3.
 
-- 0.4.0 **não foi publicado** como release do GitHub e **ainda não está no catálogo de plugins do Hermes** como parte deste trabalho.
-- O catálogo e a tag existente `v0.3.0` podem oferecer uma versão mais antiga. Instalações pelo catálogo não conterão os recursos de Atividade, Uso, Alertas e histórico descritos aqui.
-- Instale o candidato local a partir do clone, conforme descrito em [Instalação](#instalação). Não espere que exista um link de release asset para 0.4.0.
+- A atualização do catálogo de plugins do Hermes para a 0.4.0 foi enviada para revisão. Até ser aprovada, o catálogo ainda pode instalar a 0.3.x, que não tem os recursos de Atividade, Consumo, Alertas e histórico descritos aqui.
+- Para usar a 0.4.0 agora, instale a partir do repositório, conforme descrito em [Instalação](#instalação).
 - A interface Desktop 0.4.0 chama o novo endpoint `/history`. Atualize o plugin do gateway e a interface Desktop juntos; um par com versões incompatíveis não consegue carregar o histórico.
 
 ---
@@ -122,7 +121,7 @@ A interface Desktop consulta a API local do gateway por meio de `ctx.rest` a cad
 | **Pinned** (`always`, fixado) | Mantém o painel visível continuamente. |
 | **Hidden** (oculto) | Mantém o painel fechado; o botão da barra de título, o chip da barra de status e a página completa continuam disponíveis. |
 
-O modo fica persistido por dispositivo no armazenamento do plugin. **Neste candidato local, um dispositivo sem modo de encaixe salvo começa em `Hidden`**; selecione `Auto` ou `Pinned` no painel, na página ou na paleta de comandos para alterá-lo. O botão da barra de título alterna apenas o painel. O cabeçalho do painel tem controles de atualizar, abrir página completa e fechar.
+O modo fica persistido por dispositivo no armazenamento do plugin. **Um dispositivo sem modo de encaixe salvo começa em `Hidden`**; selecione `Auto` ou `Pinned` no painel, na página ou na paleta de comandos para alterá-lo. O botão da barra de título alterna apenas o painel. O cabeçalho do painel tem controles de atualizar, abrir página completa e fechar.
 
 #### Popover da barra de status e detalhes
 
@@ -303,12 +302,12 @@ O botão **Start demo** (Iniciar demo) renderiza um snapshot sintético autocont
 
 ### Instalar a partir de um clone local
 
-0.4.0 é um candidato local, então clone o repositório e use seu instalador. Não use um instalador do tipo pipe-para-shell.
+Clone o repositório na tag `v0.4.0` e use o instalador dele. Não use um instalador do tipo pipe-para-shell.
 
 ```bash
 git clone https://github.com/pricioricardo/hermes-team-radar.git
 cd hermes-team-radar
-git checkout feature/radar-040   # only needed if the branch is not the checked-out default
+git checkout v0.4.0
 ./install.sh
 hermes plugins enable hermes-team-radar
 ```
@@ -417,9 +416,8 @@ Esses detalhes importam ao diagnosticar “quadro não encontrado” ou dados va
 
 ## Limitações e compatibilidade
 
-- **Candidato local:** 0.4.0 ainda não é uma versão publicada nem uma versão do catálogo. As instruções de instalação miram o clone local. A versão anterior do catálogo é anterior aos recursos desta branch.
 - **Pareamento de versões:** as abas Activity/Usage do Desktop exigem a API `/history` 0.4.0 correspondente. Gateway e Desktop com versões incompatíveis mostrarão falhas de carregamento do histórico; os dados da visão geral ao vivo podem continuar funcionando.
-- **Padrão do dock:** sem preferência salva, este candidato inicia o dock em `Hidden`, não em `Auto`.
+- **Padrão do dock:** sem preferência salva, o dock inicia em `Hidden`, não em `Auto`.
 - **Sinais heurísticos:** os sinais de fallback, travamento, consumo e loop são derivados de linhas e configurações armazenadas; podem gerar falsos positivos ou negativos. Não são prova de falha e nunca disparam intervenção automática.
 - **Vinculação de sessão:** a telemetria de tarefas depende de marcadores de propriedade da sessão, logs dos workers ou correspondência com a sessão mais próxima. Workers iniciados sem acesso ao estado do perfil ou com um valor diferente de *session source* podem mostrar dados desconhecidos de modelo/tokens em vez de um sinal de fallback.
 - **Limites do histórico:** 500 eventos, 200 execuções, 32 perfis, 400 sessões candidatas por perfil, orçamento de 1 segundo e cauda de log de 64 KiB significam que quadros muito ocupados podem retornar dados parciais. Os totais usam a data de início da sessão em UTC, não divididos entre dias.

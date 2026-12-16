@@ -8,7 +8,7 @@
 
 See active workers, silent model fallbacks, stalled processes, token burn, subagents, blocked tasks, and recent team activity in one place — without modifying Hermes core.
 
-[![Version: 0.4.0 local candidate](https://img.shields.io/badge/version-0.4.0%20local%20candidate-f59e0b?style=flat-square)](#release-status)
+[![Version: 0.4.0](https://img.shields.io/badge/version-0.4.0-10b981?style=flat-square)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](LICENSE)
 [![Hermes Plugin](https://img.shields.io/badge/Hermes%20Plugin-v2%20Manifest-6366f1?style=flat-square)](plugin.yaml)
 [![SQLite Read-Only](https://img.shields.io/badge/SQLite-read--only%20(%3Fmode%3Dro)-14b8a6?style=flat-square)](#privacy-security-and-read-only-access)
@@ -39,11 +39,10 @@ The same collector feeds the **Desktop plugin** (docked side pane, full page, st
 
 ## Release status
 
-This repository state is the **local 0.4.0 candidate** on the `feature/radar-040` branch.
+The current version is **0.4.0** (tag `v0.4.0`). See [CHANGELOG.md](CHANGELOG.md) for what changed since 0.3.
 
-- 0.4.0 is **not published** as a GitHub release and is **not yet in the Hermes plugin catalog** as part of this work.
-- The catalog and existing `v0.3.0` tag may offer an older version. Catalog installs will not contain the Activity, Usage, Alerts, and history features described here.
-- Install the local candidate from the clone as described in [Installation](#installation). Do not expect a release asset link to exist for 0.4.0.
+- A Hermes plugin catalog update to 0.4.0 has been submitted for review. Until it is merged, the catalog may still install 0.3.x, which does not include the Activity, Usage, Alerts, and history features described here.
+- To get 0.4.0 now, install from the repository as described in [Installation](#installation).
 - The 0.4.0 Desktop UI calls a new `/history` endpoint. Update the gateway plugin and the Desktop UI together; a mismatched pair will fail to load history.
 
 ---
@@ -122,7 +121,7 @@ The Desktop UI polls the local gateway API through `ctx.rest` every 3.5 seconds 
 | **Pinned** (`always`) | Keeps the pane visible continuously. |
 | **Hidden** | Keeps the pane closed; the title bar button, status bar chip, and full page remain available. |
 
-The mode is persisted per device in plugin storage. **In this local candidate, a device with no stored dock mode starts in `Hidden`**; select `Auto` or `Pinned` from the pane, page, or command palette to change it. The title bar button toggles only the pane. The pane header has refresh, open-full-page, and close controls.
+The mode is persisted per device in plugin storage. **A device with no stored dock mode starts in `Hidden`**; select `Auto` or `Pinned` from the pane, page, or command palette to change it. The title bar button toggles only the pane. The pane header has refresh, open-full-page, and close controls.
 
 #### Status bar popover and details
 
@@ -303,12 +302,12 @@ The **Start demo** button renders a self-contained synthetic snapshot for fictio
 
 ### Install from a local clone
 
-0.4.0 is a local candidate, so clone the repository and use its installer. Do not use a pipe-to-shell installer.
+Clone the repository at the `v0.4.0` tag and use its installer. Do not use a pipe-to-shell installer.
 
 ```bash
 git clone https://github.com/pricioricardo/hermes-team-radar.git
 cd hermes-team-radar
-git checkout feature/radar-040   # only needed if the branch is not the checked-out default
+git checkout v0.4.0
 ./install.sh
 hermes plugins enable hermes-team-radar
 ```
@@ -417,9 +416,8 @@ These details matter when diagnosing “board not found” or empty data:
 
 ## Limitations and compatibility
 
-- **Local candidate:** 0.4.0 is not yet a published release or catalog version. Installation instructions target the local clone. The previous catalog version predates this branch's features.
 - **Version pairing:** the Desktop Activity/Usage tabs require the matching 0.4.0 `/history` API. Mismatched gateway and Desktop versions will show history load failures; live overview data may still work.
-- **Dock default:** with no stored preference, this candidate starts the dock in `Hidden`, not `Auto`.
+- **Dock default:** with no stored preference, the dock starts in `Hidden`, not `Auto`.
 - **Heuristic signals:** fallback, stall, burn, and loop signals are derived from stored rows and configs; they can false-positive or false-negative. They are not proof of a fault and never trigger automatic intervention.
 - **Session linking:** task telemetry depends on session ownership markers, worker logs, or nearest-session matching. Workers launched without accessible profile state or with a different session-source value can show unknown model/token data rather than a fallback flag.
 - **History bounds:** 500 events, 200 runs, 32 profiles, 400 candidate sessions per profile, 1-second budget, and a 64 KiB log tail mean busy boards can return partial data. Totals are by session start date in UTC, not split across days.
