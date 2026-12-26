@@ -271,3 +271,122 @@ test('English default preserves screenshot controls and Technical details', () =
   const details = JSON.stringify(env.DockedFlowCard({flow: {profile: 'Nova', task_id: 't1', task_title: 'T', total_tokens: 10}}));
   assert.ok(details.includes('Technical details'));
 });
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+function pinned(store, respond) {
+  const env = load();
+  env.useValue = atom => atom.get();
+  env.jsx = env.jsxs = (type, props, key) => ({...props, type, key});
+  const calls = [];
+  let pane, tick;
+  const dispose = env.__plugin.register({
+    storage: store,
+    registerMany: () => () => {},
+    register: spec => { pane = spec; return () => { pane = null; }; },
+    setInterval: fn => { assert.equal(tick, undefined); tick = fn; return () => {}; },
+    rest: async path => {
+      calls.push(path);
+      if (path === '/boards') return {boards: [{slug: 'lab'}]};
+      return respond(path);
+    },
+  });
+  const render = () => pane.render().type();
+  const toggle = () => find(render(), n => n.type === 'input' && n.checked !== undefined);
+  return {env, calls, tick, render, toggle, dispose};
+}
+
+const group = board => ({board, active_flows: [{profile: 'agent', task_id: 'same',
+  task_title: `work-${board}`, actual_model: 'test-model', total_tokens: 123}]});
+const single = {ok: true, board: 'lab', summary: {counts: {done: 5}}, active_flows: []};
+
+test('pinned scope survives pane remount and reload, reuses cards and discovers boards on one tick', async () => {
+  const store = new Map([['dockMode', 'always']]);
+  let groups = [group('alpha'), group('beta')];
+  const respond = path => path.includes('active_boards=true')
+    ? {...single, active_boards: groups, partial: false} : single;
+  const a = pinned(store, respond);
+  await flush();
+  assert.ok(a.toggle(), 'offer All active boards even with one known board');
+  assert.equal(a.toggle().checked, false);
+  assert.deepEqual(a.calls, ['/boards', '/live']);
+  a.toggle().onChange({target: {checked: true}});
+  await flush();
+  const tree = a.render();
+  for (const slug of ['alpha', 'beta']) {
+    const section = find(tree, n => n.type === 'section' && n.key === slug);
+    assert.ok(section);
+    const card = find(section, n => n.type === a.env.DockedFlowCard);
+    const details = card.type(card);
+    assert.ok(find(details, n => n.type === 'details'));
+    assert.match(JSON.stringify(details), /test-model/);
+    assert.match(JSON.stringify(details), /tot 123/);
+  }
+  assert.equal(a.toggle().checked, true);
+  assert.equal(run(a.env, 'selectedBoardAtom.get()'), 'lab');
+  assert.equal(run(a.env, 'liveDataAtom.get().active_flows.length'), 0);
+  a.dispose();
+  const b = pinned(store, respond);
+  await flush();
+  assert.equal(b.toggle().checked, true);
+  groups = [group('new')];
+  b.calls.length = 0;
+  b.tick();
+  await flush();
+  assert.deepEqual(b.calls, ['/live?board=lab&active_boards=true']);
+  assert.match(JSON.stringify(b.render()), /work-new/);
+  assert.doesNotMatch(JSON.stringify(b.render()), /work-alpha|work-beta/);
+  b.toggle().onChange({target: {checked: false}});
+  await flush();
+  assert.equal(b.calls.at(-1), '/live?board=lab');
+  assert.doesNotMatch(JSON.stringify(b.render()), /work-new/);
+  b.dispose();
+});
+
+test('pinned partial and unsupported responses never show stale work or idle', async () => {
+  const store = new Map([['dockMode', 'always'], ['allActiveBoards', true]]);
+  let result = {...single, ok: false, active_boards: [group('healthy')], partial: true};
+  const pane = pinned(store, () => result);
+  await flush();
+  const text = () => JSON.stringify(pane.render());
+  assert.match(text(), /work-healthy/);
+  assert.match(text(), /Incomplete/);
+  result = {...single, active_boards: [], partial: true};
+  pane.tick();
+  await flush();
+  assert.match(text(), /Incomplete/);
+  assert.doesNotMatch(text(), /work-healthy/);
+  assert.ok(!text().includes(pane.env.tr('noActive')));
+  result = single; // Older server ignores the query parameter.
+  pane.tick();
+  await flush();
+  assert.match(text(), /unavailable/);
+  assert.equal(run(pane.env, 'liveDataAtom.get().board'), 'lab');
+  result = {...single, active_boards: [], partial: false};
+  pane.tick();
+  await flush();
+  assert.ok(text().includes(pane.env.tr('noActive')));
+  pane.dispose();
+});
+
+test('pinned scope drops late responses after toggling twice and skips busy ticks', async () => {
+  const store = new Map([['dockMode', 'always'], ['allActiveBoards', true]]);
+  const pending = [];
+  const pane = pinned(store, () => new Promise(resolve => pending.push(resolve)));
+  pane.toggle().onChange({target: {checked: false}});
+  pane.toggle().onChange({target: {checked: true}});
+  pending.shift()({...single, active_boards: [group('late')], partial: false});
+  await flush();
+  assert.doesNotMatch(JSON.stringify(pane.render()), /work-late/);
+  pane.tick();
+  pane.tick();
+  pending.shift()({...single, active_boards: [group('fresh')], partial: false});
+  await flush();
+  assert.match(JSON.stringify(pane.render()), /work-fresh/);
+  assert.equal(pending.length, 0);
+  pane.env.setDockMode('hidden');
+  pane.tick();
+  assert.equal(pane.calls.at(-1), '/live?board=lab');
+  pending.shift()(single);
+  await flush();
+  pane.dispose();
+});

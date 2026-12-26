@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import tempfile
 import time
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import importlib.util
 import sys
@@ -203,6 +205,82 @@ class TestTeamRadarCollector(unittest.TestCase):
         flow = self._loop_flow()
         self.assertEqual(flow["actual_model"], "fallback-grok")
         self.assertIsNone(flow["loop_reason"])
+
+    def test_active_boards_share_live_details_but_not_task_ids(self):
+        for slug in ("other", "quiet"):
+            dest = self.board_dir.parent / slug
+            shutil.copytree(self.board_dir, dest)
+            if slug == "quiet":
+                with closing(sqlite3.connect(dest / "kanban.db")) as conn:
+                    conn.execute("UPDATE tasks SET status = 'done' WHERE status = 'running'")
+                    conn.commit()
+
+        with patch.object(collector, "list_boards", wraps=list_boards) as discover:
+            snapshot = collector.collect_live_with_active_boards("demo", self.home)
+            discover.assert_called_once_with(self.home)
+        self.assertEqual(snapshot["board"], "demo")
+        self.assertEqual(snapshot["summary"]["counts"]["blocked"], 1)
+        groups = snapshot["active_boards"]
+        self.assertEqual([g["board"] for g in groups], ["demo", "other"])
+        for group in groups:
+            self.assertEqual(group["active_flows"], snapshot["active_flows"])
+            self.assertEqual([f["task_id"] for f in group["active_flows"]], ["t_1"])
+        self.assertFalse(snapshot["partial"])
+
+    def test_active_boards_shared_profile_requires_explicit_session(self):
+        log = self.board_dir / "logs" / "t_1.log"
+        log.unlink()
+        other = self.board_dir.parent / "other"
+        shutil.copytree(self.board_dir, other)
+        self.assertEqual(collect_team_radar("demo", self.home)["active_flows"][0]["session_id"], "sess_live_1")
+
+        for linked in (None, "other", "demo"):
+            with self.subTest(linked=linked):
+                if linked:
+                    (self.board_dir.parent / linked / "logs" / log.name).write_text("Session: sess_live_1\n")
+                snapshot = collector.collect_live_with_active_boards("demo", self.home)
+                flows = {g["board"]: g["active_flows"][0] for g in snapshot["active_boards"]}
+                self.assertEqual(snapshot["active_flows"], [flows["demo"]])
+                self.assertEqual({slug: f["session_id"] for slug, f in flows.items()},
+                                 {slug: "sess_live_1" if slug == linked else None for slug in ("demo", "other")})
+                for slug, flow in flows.items():
+                    self.assertEqual(flow["actual_model"], "fallback-grok" if slug == linked else None)
+            if linked:
+                (self.board_dir.parent / linked / "logs" / log.name).unlink()
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX os.kill PID conversion")
+    def test_active_boards_isolate_overflowing_worker_pid(self):
+        broken = self.board_dir.parent / "broken"
+        shutil.copytree(self.board_dir, broken)
+        shutil.copytree(self.board_dir, self.board_dir.parent / "healthy")
+        with closing(sqlite3.connect(broken / "kanban.db")) as conn, conn:
+            conn.execute("UPDATE tasks SET worker_pid = 9223372036854775807 WHERE status = 'running'")
+
+        snapshot = collector.collect_live_with_active_boards("demo", self.home)
+        self.assertTrue(snapshot["ok"])
+        self.assertTrue(snapshot["partial"])
+        self.assertEqual(snapshot["active_flows"][0]["task_id"], "t_1")
+        self.assertEqual({g["board"]: [f["task_id"] for f in g["active_flows"]]
+                          for g in snapshot["active_boards"]}, {"demo": ["t_1"], "healthy": ["t_1"]})
+
+    def test_active_boards_api_is_opt_in_and_isolates_broken_boards(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from dashboard import plugin_api
+
+        app = FastAPI()
+        app.include_router(plugin_api.router)
+        client = TestClient(app)
+        (self.home / "kanban.db").write_bytes(b"not a database")
+        with patch.object(plugin_api._collector, "get_hermes_home", return_value=self.home):
+            self.assertNotIn("active_boards", client.get("/live?board=demo").json())
+            for board in ("demo", "default", "missing"):
+                with self.subTest(board=board):
+                    data = client.get("/live", params={"board": board, "active_boards": True}).json()
+                    self.assertIn("active_boards", data)
+                    self.assertEqual(data["ok"], board == "demo")
+                    self.assertTrue(data["partial"])
+                    self.assertEqual([g["board"] for g in data["active_boards"]], ["demo"])
 
     def test_detects_live_fallback_tools_and_subagents(self) -> None:
         data = collect_team_radar(board="demo", hermes_home=self.home)

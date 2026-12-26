@@ -127,7 +127,10 @@ def resolve_board_paths(
     Board slugs are validated against discovered known boards before resolving paths.
     """
     home = hermes_home or get_hermes_home()
-    known_boards = list_boards(home)
+    return _resolve_board_paths(board, home, list_boards(home))
+
+
+def _resolve_board_paths(board, home, known_boards):
     known_by_slug = {b["slug"]: b for b in known_boards}
     slug = board or os.environ.get("HERMES_KANBAN_BOARD") or _read_current_board_slug(home)
     if slug:
@@ -136,21 +139,17 @@ def resolve_board_paths(
         entry = known_by_slug.get(slug)
         if entry is None:
             return slug, None, None
-        db_path = Path(entry["db_path"])
-        if entry["slug"] == "default" and db_path == home / "kanban.db":
-            logs_dir = home / "kanban" / "logs"
-        else:
-            logs_dir = db_path.parent / "logs"
-        return entry["slug"], db_path, logs_dir
+        return _board_paths(entry, home)
     if known_boards:
         chosen = next((b for b in known_boards if b.get("is_current")), known_boards[0])
-        db_path = Path(chosen["db_path"])
-        if chosen["slug"] == "default" and db_path == home / "kanban.db":
-            logs_dir = home / "kanban" / "logs"
-        else:
-            logs_dir = db_path.parent / "logs"
-        return chosen["slug"], db_path, logs_dir
+        return _board_paths(chosen, home)
     return "default", None, None
+
+
+def _board_paths(entry, home):
+    db_path = Path(entry["db_path"])
+    logs_dir = home / "kanban" / "logs" if db_path == home / "kanban.db" else db_path.parent / "logs"
+    return entry["slug"], db_path, logs_dir
 
 
 def resolve_board_dir(board: Optional[str] = None, hermes_home: Optional[Path] = None) -> tuple[str, Optional[Path]]:
@@ -737,16 +736,66 @@ def _pid_alive(pid: Optional[int]) -> Optional[bool]:
         return True
 
 
+def collect_live_with_active_boards(
+    board: Optional[str] = None, hermes_home: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Keep the selected board intact for the page, status bar and alerts."""
+    home = hermes_home or get_hermes_home()
+    boards = list_boards(home)
+    selected = _resolve_board_paths(board, home, boards)
+
+    # Determine ambiguity from the same running rows we will enrich, including
+    # the selected board. A profile's state.db has no board discriminator.
+    pending = {}
+    seen_profiles = set()
+    shared_profiles = set()
+    board_errors = (sqlite3.Error, OSError, ValueError, TypeError, OverflowError)
+    for entry in boards:
+        slug = entry["slug"]
+        try:
+            data = _load_board(*_board_paths(entry, home), running_only=slug != selected[0])
+            profiles = {t["assignee"] for t in data.get("tasks", []) if t["status"] == "running"}
+            shared_profiles.update(seen_profiles & profiles)
+            seen_profiles.update(profiles)
+            pending[slug] = data
+        except board_errors:
+            pending[slug] = {"ok": False, "board": slug, "error": "Board unavailable"}
+
+    def read(slug):
+        try:
+            return _collect_board(home, pending.pop(slug), shared_profiles)
+        except board_errors:
+            return {"ok": False, "board": slug, "error": "Board unavailable"}
+
+    snapshot = read(selected[0]) if selected[0] in pending else _load_board(*selected)
+    partial = not snapshot["ok"]
+    groups = []
+    for entry in boards:
+        slug = entry["slug"]
+        live = snapshot if slug == selected[0] else read(slug)
+        flows = live.get("active_flows", [])
+        running = live.get("summary", {}).get("counts", {}).get("running", 0)
+        if not live["ok"] or running != len(flows):
+            partial = True
+        if flows:
+            groups.append({"board": slug, "active_flows": flows})
+    return {**snapshot, "boards": boards, "active_boards": groups, "partial": partial}
+
+
 def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] = None) -> dict[str, Any]:
     home = hermes_home or get_hermes_home()
-    slug, db_path, logs_dir = resolve_board_paths(board, home)
+    boards = list_boards(home)
+    snapshot = _collect_board(home, _load_board(*_resolve_board_paths(board, home, boards)))
+    return {**snapshot, "boards": boards}
+
+
+def _load_board(slug, db_path, logs_dir, *, running_only=False):
     now = time.time()
     if db_path is None:
         return {
             "ok": False,
             "error": f"Kanban board '{slug}' not found",
             "board": slug,
-            "boards": list_boards(home),
             "collected_at": now,
         }
 
@@ -756,24 +805,26 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
             "ok": False,
             "error": f"Could not open kanban.db for '{slug}'",
             "board": slug,
-            "boards": list_boards(home),
             "collected_at": now,
         }
 
     try:
+        condition = "status = 'running'" if running_only else "status != 'archived'"
         tasks = [dict(r) for r in kconn.execute(
             "SELECT id, title, assignee, status, priority, worker_pid, started_at, "
             "last_heartbeat_at, current_run_id, model_override, provider_override, "
             "block_kind, last_failure_error, created_at "
-            "FROM tasks WHERE status != 'archived' ORDER BY priority DESC, created_at ASC"
+            f"FROM tasks WHERE {condition} ORDER BY priority DESC, created_at ASC"
         ).fetchall()]
+        if running_only and not tasks:
+            return {"ok": True, "active_flows": []}
         runs_by_id = {
             r["id"]: dict(r)
             for r in _optional_rows(kconn,
                 "SELECT id, task_id, profile, ended_at, outcome FROM task_runs ORDER BY id DESC LIMIT 200"
             )
         }
-        links = _optional_rows(kconn, "SELECT parent_id, child_id FROM task_links")
+        links = [] if running_only else _optional_rows(kconn, "SELECT parent_id, child_id FROM task_links")
         live_session_ids: dict[tuple[str, int], str] = {}
         for row in _bounded_rows(kconn,
             "SELECT task_id, run_id, substr(payload, 1, 4096) AS payload FROM task_events "
@@ -803,6 +854,18 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
     finally:
         kconn.close()
 
+    return dict(slug=slug, logs_dir=logs_dir, running_only=running_only, now=now, tasks=tasks,
+                runs_by_id=runs_by_id, links=links, live_session_ids=live_session_ids, block_reasons=block_reasons)
+
+
+def _collect_board(home, data, shared_profiles=frozenset()):
+    if "ok" in data:  # Unavailable or no running tasks.
+        return data
+    return _enrich_board(home, shared_profiles, **data)
+
+
+def _enrich_board(home, shared_profiles, *, slug, logs_dir, running_only, now, tasks,
+                  runs_by_id, links, live_session_ids, block_reasons):
     counts: dict[str, int] = {}
     assignees_set: set[str] = set()
     for t in tasks:
@@ -811,7 +874,7 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
         if t.get("assignee"):
             assignees_set.add(str(t["assignee"]))
     for r in runs_by_id.values():
-        if r.get("profile"):
+        if not running_only and r.get("profile"):
             assignees_set.add(str(r["profile"]))
 
     state_conns: dict[str, Optional[sqlite3.Connection]] = {}
@@ -843,7 +906,7 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
                     sid = live_session_ids.get((rt["id"], rt.get("current_run_id"))) or _session_id_from_log(logs_dir, rt["id"])
                     linked = sid is not None
                     if sconn is not None:
-                        if not sid:
+                        if not sid and profile not in shared_profiles:
                             sid = _find_recent_kanban_session(sconn, rt.get("started_at"), exclude_ids=used_sids)
                         if sid:
                             used_sids.add(sid)
@@ -991,7 +1054,6 @@ def collect_team_radar(board: Optional[str] = None, hermes_home: Optional[Path] 
         return {
             "ok": True,
             "board": slug,
-            "boards": list_boards(home),
             "collected_at": now,
             "summary": {
                 "total_open": sum(v for k, v in counts.items() if k != "done"),

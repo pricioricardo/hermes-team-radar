@@ -123,6 +123,10 @@ A interface Desktop consulta a API local do gateway por meio de `ctx.rest` a cad
 
 O modo fica persistido por dispositivo no armazenamento do plugin. **Um dispositivo sem modo de encaixe salvo começa em `Hidden`**; selecione `Auto` ou `Pinned` no painel, na página ou na paleta de comandos para alterá-lo. O botão da barra de título alterna apenas o painel. O cabeçalho do painel tem controles de atualizar, abrir página completa e fechar.
 
+No modo **Pinned** (fixado), marque **Todos os quadros ativos** para agrupar os agentes em execução por quadro no painel direito. A escolha é mantida ao trocar de conversa ou recarregar o aplicativo. Novos quadros com agentes em execução aparecem na próxima atualização. Tarefas concluídas e quadros inativos ficam de fora. Se os dados estiverem incompletos, o painel exibe um aviso em vez de indicar que não há atividade. Desmarque a opção para voltar ao quadro selecionado.
+
+A visualização usa a consulta periódica existente (`GET /live?active_boards=true`) e requer a versão correspondente do plugin no servidor. Os modos Auto e Hidden não consultam outros quadros. A página, o histórico, a barra de status e os alertas continuam vinculados ao quadro selecionado.
+
 #### Popover da barra de status e detalhes
 
 - O chip de status reflete a conectividade e a saúde. Em uma indisponibilidade, ele mostra **Offline** (sem conexão) e não exibe leituras obsoletas.
