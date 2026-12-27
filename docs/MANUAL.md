@@ -6,6 +6,8 @@ Reference for version **0.5.0**. For a quick tour, start with the [README](../RE
 
 ## Contents
 
+- [What Hermes Team Radar does](#what-hermes-team-radar-does)
+- [Features](#features)
 - [Installation](#installation)
 - [Views and interfaces](#views-and-interfaces)
 - [Demo mode](#demo-mode)
@@ -18,6 +20,42 @@ Reference for version **0.5.0**. For a quick tour, start with the [README](../RE
 - [Privacy, security, and read-only access](#privacy-security-and-read-only-access)
 - [Limitations and compatibility](#limitations-and-compatibility)
 - [Development and validation](#development-and-validation)
+
+## What Hermes Team Radar does
+
+When agents work through a Hermes Kanban board, useful runtime signals are spread across profile configs, session databases, worker logs, and task rows. Hermes Team Radar collects those signals into a single read-only view:
+
+- Is each profile running the model it is configured to use, or did it silently **fall back** to another model or provider?
+- Is a worker still making progress, or is its process dead or heartbeat stale?
+- How many tokens and estimated dollars is each running session consuming, and how full is its context?
+- Which subagents are active or finished, which model are they using, and how many tools have they called?
+- Which tasks are blocked, why, and what is the exact task ID to inspect?
+- How has the team's activity and token usage changed over the last 1, 7, 14, or 30 days?
+
+The same collector feeds the **Desktop plugin** (docked side pane, full page, status bar card, title bar toggle), the **Dashboard tab**, **`/radar`** in chat, and **`hermes radar`** in a terminal. Everything runs locally and reads the data without modifying it.
+
+## Features
+
+| Capability | What it provides |
+| :--- | :--- |
+| **Read-only collector** | Reads `kanban.db`, profile `state.db`, profile `config.yaml`, and a bounded tail of worker logs. Never writes to Hermes databases or config files. |
+| **Real vs. configured model** | Compares the configured profile model (or task override) with the live session's actual model. Distinguishes `primary`, `override`, `fallback`, and `unknown`; shows provider changes separately. |
+| **Running worker cards** | Profile, task ID and title, elapsed time, heartbeat age, PID liveness, current activity, git branch when present, model/provider, task tools, and token/cost telemetry. |
+| **Token and context telemetry** | Session total (`tot`), current context (`ctx`), input/output, cache read/write, reasoning (`think`), API calls, tool calls, messages, and estimated cost. |
+| **Subagent X-ray** | Child sessions linked by `parent_session_id`, with provider/model, active/done state, tool count, and last activity tooltip. |
+| **Stall, burn, and possible-loop signals** | Flags stale heartbeats or dead PIDs (`stalled`), high token/context use (`high_burn`), and heuristic possible loops (`repeat`, `error`, `burn`, `restarts`). |
+| **Blocked task details** | Blocked cards show the block kind and title; expand to read the recorded reason (falling back to the task's last failure error) and copy the task ID. |
+| **Four Desktop views** | **Overview**, **Activity**, **Usage**, and **Alerts** in the full page; docked pane and status bar popover summarize the live state. |
+| **Status bar card** | A compact health label and popover listing running agents, blocked tasks, live token/cost totals, and shortcuts to the pane and full page. |
+| **Title bar toggle** | A `◫ Radar` button in the Desktop title bar shows or hides only the Radar pane. |
+| **Alerts and preferences** | Transition-based OS notifications and optional pet callouts. Adjust stall, total-token, and context-token thresholds, mute profiles, or disable individual alert types. Stored per device. |
+| **Activity and usage history** | Rolling 1, 7, 14, or 30-day views, agent filter, UTC daily usage bars, model/agent breakdowns, partial-history marker, and CSV export. |
+| **All active boards** | Pinned pane option that groups running workers from every board, with a notice when a board could not be read. |
+| **Adaptive refresh** | Checks every 5 seconds while workers run and less often on a quiet board or in a hidden window. |
+| **Local demo** | A synthetic demo snapshot rendered only on the page, with no board writes, API usage, or notifications. |
+| **Bilingual UI** | English by default, Portuguese (pt-BR) selectable in the Desktop and Dashboard UIs and in CLI/slash output. |
+| **CLI, slash command, Dashboard tab, Desktop plugin** | `hermes radar`, `/radar`, `/team-radar` Dashboard tab, and Desktop plugin all use the same collector. |
+| **Standalone plugin** | `manifest_version: 2`, no core overrides, declares `requires_hermes: ">=0.23.0"` and the `radar` command. |
 
 ## Installation
 

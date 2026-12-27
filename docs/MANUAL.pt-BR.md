@@ -6,6 +6,8 @@ Referência da versão **0.5.0**. Para uma visão rápida, comece pelo [README](
 
 ## Conteúdo
 
+- [O que o Hermes Team Radar faz](#o-que-o-hermes-team-radar-faz)
+- [Recursos](#recursos)
 - [Instalação](#instalação)
 - [Visualizações e interfaces](#visualizações-e-interfaces)
 - [Modo demo](#modo-demo)
@@ -18,6 +20,42 @@ Referência da versão **0.5.0**. Para uma visão rápida, comece pelo [README](
 - [Privacidade, segurança e acesso somente leitura](#privacidade-segurança-e-acesso-somente-leitura)
 - [Limitações e compatibilidade](#limitações-e-compatibilidade)
 - [Desenvolvimento e validação](#desenvolvimento-e-validação)
+
+## O que o Hermes Team Radar faz
+
+Quando agentes trabalham em um quadro Kanban do Hermes, sinais úteis de execução ficam espalhados entre configurações de perfis, bancos de sessão, logs dos workers e linhas de tarefas. O Hermes Team Radar reúne esses sinais em uma única visualização somente leitura:
+
+- Cada perfil está executando o modelo para o qual foi configurado, ou fez **fallback** silencioso para outro modelo ou provedor?
+- Um worker ainda está progredindo, ou seu processo morreu / o heartbeat está obsoleto?
+- Quantos tokens e dólares estimados cada sessão em execução está consumindo, e quão cheio está seu contexto?
+- Quais subagentes estão ativos ou concluídos, qual modelo estão usando e quantas ferramentas chamaram?
+- Quais tarefas estão bloqueadas, por quê, e qual é o ID exato da tarefa a inspecionar?
+- Como a atividade e o uso de tokens da equipe mudaram nos últimos 1, 7, 14 ou 30 dias?
+
+O mesmo coletor alimenta o **plugin Desktop** (painel lateral acoplado, página completa, cartão da barra de status, botão na barra de título), a **aba Dashboard**, **`/radar`** no chat e **`hermes radar`** em um terminal. Tudo executa localmente e lê os dados sem modificá-los.
+
+## Recursos
+
+| Recurso | O que oferece |
+| :--- | :--- |
+| **Coletor somente leitura** | Lê `kanban.db`, `state.db` do perfil, `config.yaml` do perfil e uma cauda limitada dos logs dos workers. Nunca grava nos bancos de dados nem nos arquivos de configuração do Hermes. |
+| **Modelo real vs. configurado** | Compara o modelo configurado do perfil (ou a sobrescrita da tarefa) com o modelo real da sessão ativa. Distingue `primary` (principal), `override` (sobrescrita), `fallback` (fallback) e `unknown` (desconhecido); mostra mudanças de provedor separadamente. |
+| **Cartões de workers em execução** | Perfil, ID e título da tarefa, tempo decorrido, idade do heartbeat, liveness do PID, atividade atual, branch git quando presente, modelo/provedor, ferramentas da tarefa e telemetria de tokens/custo. |
+| **Telemetria de tokens e contexto** | Total da sessão (`tot`), contexto atual (`ctx`), entrada/saída, leitura/escrita de cache, raciocínio (`think`), chamadas de API, chamadas de ferramentas, mensagens e custo estimado. |
+| **Raio-X de subagentes** | Sessões filhas vinculadas por `parent_session_id`, com provedor/modelo, estado ativo/concluído, contagem de ferramentas e tooltip da última atividade. |
+| **Sinais de travamento, consumo e possível loop** | Sinaliza heartbeats obsoletos ou PIDs mortos (`stalled`), alto uso de tokens/contexto (`high_burn`) e possíveis loops heurísticos (`repeat`, `error`, `burn`, `restarts`). |
+| **Detalhes de tarefas bloqueadas** | Cartões bloqueados mostram o tipo e o título do bloqueio; expanda para ler o motivo registrado (com fallback para o último erro de falha da tarefa) e copiar o ID da tarefa. |
+| **Quatro visualizações Desktop** | **Overview** (Visão geral), **Activity** (Atividade), **Usage** (Consumo) e **Alerts** (Alertas) na página completa; o painel acoplado e o popover da barra de status resumem o estado ao vivo. |
+| **Cartão da barra de status** | Um rótulo compacto de saúde e um popover que lista agentes em execução, tarefas bloqueadas, totais ao vivo de tokens/custo e atalhos para o painel e a página completa. |
+| **Botão na barra de título** | Um botão `◫ Radar` na barra de título mostra ou oculta apenas o painel do Radar. |
+| **Alertas e preferências** | Notificações do SO baseadas em transições e, opcionalmente, falas do pet. Ajuste os limites de travamento, total de tokens e tokens de contexto, silencie perfis ou desative tipos de alerta individualmente. Armazenado por dispositivo. |
+| **Histórico de atividade e uso** | Visualizações rolantes de 1, 7, 14 ou 30 dias, filtro por agente, barras de uso diário em UTC, detalhamentos por modelo/agente, marcador de histórico parcial e exportação CSV. |
+| **Todos os quadros ativos** | Opção do painel fixo que agrupa os agentes em execução de todos os quadros e avisa quando algum quadro não pôde ser lido. |
+| **Atualização adaptativa** | Consulta a cada 5 segundos com agentes em execução e com menos frequência em um quadro parado ou com a janela oculta. |
+| **Demo local** | Um snapshot sintético renderizado apenas na página, sem gravações no quadro, uso de API ou notificações. A demo está sempre disponível, inclusive com workers reais ativos. |
+| **Interface bilíngue** | Inglês por padrão; português (pt-BR) selecionável nas interfaces Desktop e Dashboard e na saída da CLI e do comando de barra. |
+| **CLI, comando de barra, aba Dashboard, plugin Desktop** | `hermes radar`, `/radar`, a aba `/team-radar` do Dashboard e o plugin Desktop usam todos o mesmo coletor. |
+| **Plugin autônomo** | `manifest_version: 2`, sem sobrescritas do núcleo, declara `requires_hermes: ">=0.23.0"` e o comando `radar`. |
 
 ## Instalação
 

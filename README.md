@@ -123,6 +123,7 @@ Loop, stall, and model switch warnings are heuristics, so treat them as a reason
 
 | Topic | Topic |
 | :--- | :--- |
+| [All features](docs/MANUAL.md#features) | [Privacy and security](docs/MANUAL.md#privacy-security-and-read-only-access) |
 | [Installation](docs/MANUAL.md#installation) | [Activity and usage history](docs/MANUAL.md#activity-and-usage-history) |
 | [Views and pane modes](docs/MANUAL.md#views-and-interfaces) | [Architecture](docs/MANUAL.md#architecture-and-data-flow) |
 | [Health statuses](docs/MANUAL.md#health-statuses) | [Board not found?](docs/MANUAL.md#board-resolution-and-host-integration-details) |

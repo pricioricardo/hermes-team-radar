@@ -123,6 +123,7 @@ Avisos de loop, travamento e troca de modelo são heurísticas: servem para voc�
 
 | Assunto | Assunto |
 | :--- | :--- |
+| [Todos os recursos](docs/MANUAL.pt-BR.md#recursos) | [Privacidade e segurança](docs/MANUAL.pt-BR.md#privacidade-segurança-e-acesso-somente-leitura) |
 | [Instalação](docs/MANUAL.pt-BR.md#instalação) | [Histórico de atividade e uso](docs/MANUAL.pt-BR.md#histórico-de-atividade-e-uso) |
 | [Telas e modos do painel](docs/MANUAL.pt-BR.md#visualizações-e-interfaces) | [Arquitetura](docs/MANUAL.pt-BR.md#arquitetura-e-fluxo-de-dados) |
 | [Status de saúde](docs/MANUAL.pt-BR.md#status-de-saúde) | [Quadro não encontrado?](docs/MANUAL.pt-BR.md#detalhes-de-resolução-do-quadro-e-integração-com-o-host) |
