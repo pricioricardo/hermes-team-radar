@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - Unreleased
+
+### Added
+
+- **All active boards** in the pinned Desktop pane: running workers from every board, grouped by board, with a notice when a board could not be read. Uses `GET /live?active_boards=true`. Contributed by [@copystring](https://github.com/copystring) in [#1](https://github.com/pricioricardo/hermes-team-radar/pull/1).
+- User manual in English and Portuguese under `docs/`, plus new images for All active boards and the Dashboard tab.
+
+### Changed
+
+- **Adaptive refresh** in the Desktop plugin, replacing the fixed 3.5-second interval: 5 seconds while workers run, 15 seconds on a quiet board, and 15 or 30 seconds while the window is hidden. Returning to the window refreshes at once.
+- The Dashboard tab refreshes every 5 seconds while workers run and every 15 seconds otherwise, instead of every 3 seconds. It pauses while the browser tab is hidden.
+- A slow request now skips the next check instead of queueing another one.
+- The README is now a short introduction. Reference material moved to the manual.
+
+### Upgrades
+
+- Update the gateway plugin and the Desktop UI together. All active boards needs the 0.5.0 gateway plugin; with an older one, the pane shows a notice and the other views keep working.
+- On a quiet board or in a hidden window, new work and alerts can arrive up to 30 seconds late.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
