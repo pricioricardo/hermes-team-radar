@@ -8,11 +8,11 @@
 
 **See what your Hermes Agent team is doing right now, without touching its work.**
 
-[![Version 0.5.0](https://img.shields.io/badge/version-0.5.0-10b981?style=flat-square)](CHANGELOG.md)
-[![Hermes 0.23.0 or later](https://img.shields.io/badge/Hermes-%E2%89%A5%200.23.0-6366f1?style=flat-square)](plugin.yaml)
-[![Read-only](https://img.shields.io/badge/data-read--only-14b8a6?style=flat-square)](docs/MANUAL.md#privacy-security-and-read-only-access)
-[![English and Portuguese](https://img.shields.io/badge/languages-EN%20%C2%B7%20PT--BR-f59e0b?style=flat-square)](docs/MANUAL.md#languages-and-localization)
-[![MIT license](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)](LICENSE)
+[![Version 0.5.0](docs/images/badges/version-en.svg)](CHANGELOG.md)
+[![Hermes 0.23.0 or later](docs/images/badges/hermes-en.svg)](plugin.yaml)
+[![Read-only](docs/images/badges/read-only-en.svg)](docs/MANUAL.md#privacy-security-and-read-only-access)
+[![English and Portuguese](docs/images/badges/languages-en.svg)](docs/MANUAL.md#languages-and-localization)
+[![MIT license](docs/images/badges/license-en.svg)](LICENSE)
 
 [Install](#install) · [Tour](#tour) · [Manual](docs/MANUAL.md) · [Changelog](CHANGELOG.md) · [Marketplace](https://hermesagent.com/marketplace/hermes-team-radar)
 

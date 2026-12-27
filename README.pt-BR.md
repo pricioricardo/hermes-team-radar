@@ -8,11 +8,11 @@
 
 **Veja o que sua equipe do Hermes Agent está fazendo agora, sem interferir no trabalho dela.**
 
-[![Versão 0.5.0](https://img.shields.io/badge/vers%C3%A3o-0.5.0-10b981?style=flat-square)](CHANGELOG.md)
-[![Hermes 0.23.0 ou mais recente](https://img.shields.io/badge/Hermes-%E2%89%A5%200.23.0-6366f1?style=flat-square)](plugin.yaml)
-[![Somente leitura](https://img.shields.io/badge/dados-somente%20leitura-14b8a6?style=flat-square)](docs/MANUAL.pt-BR.md#privacidade-segurança-e-acesso-somente-leitura)
-[![Inglês e português](https://img.shields.io/badge/idiomas-EN%20%C2%B7%20PT--BR-f59e0b?style=flat-square)](docs/MANUAL.pt-BR.md#idiomas-e-localização)
-[![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-64748b?style=flat-square)](LICENSE)
+[![Versão 0.5.0](docs/images/badges/version-pt.svg)](CHANGELOG.md)
+[![Hermes 0.23.0 ou mais recente](docs/images/badges/hermes-pt.svg)](plugin.yaml)
+[![Somente leitura](docs/images/badges/read-only-pt.svg)](docs/MANUAL.pt-BR.md#privacidade-segurança-e-acesso-somente-leitura)
+[![Inglês e português](docs/images/badges/languages-pt.svg)](docs/MANUAL.pt-BR.md#idiomas-e-localização)
+[![Licença MIT](docs/images/badges/license-pt.svg)](LICENSE)
 
 [Instalar](#instalar) · [Tour](#tour) · [Manual](docs/MANUAL.pt-BR.md) · [Mudanças](CHANGELOG.md) · [Marketplace](https://hermesagent.com/marketplace/hermes-team-radar)
 
