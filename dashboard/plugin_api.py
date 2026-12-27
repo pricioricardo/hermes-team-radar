@@ -25,7 +25,9 @@ def get_boards():
 
 
 @router.get("/live")
-def get_live_radar(board: Optional[str] = Query(None)):
+def get_live_radar(board: Optional[str] = Query(None), active_boards: bool = False):
+    if active_boards:
+        return _collector.collect_live_with_active_boards(board=board)
     return _collector.collect_team_radar(board=board)
 
 

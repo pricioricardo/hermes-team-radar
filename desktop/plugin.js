@@ -271,6 +271,19 @@ const selectedBoardAtom = atom("");
 const liveDataAtom = atom(null);
 const liveErrorAtom = atom(null);
 const boardsAtom = atom([]);
+const allBoardsAtom = atom(false);
+const dockSnapshotAtom = atom(null);
+
+function wantsActiveBoards() {
+  return dockModeAtom.get() === "always" && allBoardsAtom.get();
+}
+
+function setAllBoards(enabled) {
+  allBoardsAtom.set(enabled);
+  try { _ctx.storage?.set("allActiveBoards", enabled); } catch { /* session only */ }
+  resetDockSnapshot();
+  pollLiveOnce();
+}
 
 let _ctx = null;
 let _paneDisposer = null;
@@ -382,7 +395,12 @@ function syncDockedPane() {
 
 function setDockMode(mode) {
   if (!DOCK_MODES.includes(mode)) return;
+  const wasActive = wantsActiveBoards();
   dockModeAtom.set(mode);
+  if (wasActive !== wantsActiveBoards()) {
+    resetDockSnapshot();
+    if (wantsActiveBoards()) pollLiveOnce();
+  }
   writeStoredDockMode(_ctx, mode);
   syncDockedPane();
 }
@@ -403,7 +421,26 @@ function cycleDockMode() {
 
 const lastGoodAtom = atom(0);
 let _pollAgain = false;
+let pollGeneration = 0;
+
+function resetDockSnapshot() {
+  pollGeneration++;
+  dockSnapshotAtom.set(null);
+}
+
+function activeBoardSnapshot(res) {
+  if (!Array.isArray(res.active_boards) || typeof res.partial !== "boolean" ||
+      !res.active_boards.every(g => g?.board && Array.isArray(g.active_flows) &&
+        g.active_flows.length && g.active_flows.every(f => f?.task_id && f.profile))) {
+    return {ok: false};
+  }
+  const groups = res.active_boards.map(group => applyThresholds({...group, ok: true}));
+  return {ok: true, groups, partial: res.partial || !res.ok,
+    active_flows: groups.flatMap(g => g.active_flows), collected_at: res.collected_at};
+}
+
 function switchBoard(board) {
+  resetDockSnapshot();
   selectedBoardAtom.set(board);
   liveDataAtom.set(null);
   liveErrorAtom.set(null);
@@ -421,18 +458,27 @@ async function pollLiveOnce() {
   _pollInFlight = true;
   const ctx = _ctx;
   const board = selectedBoardAtom.get();
+  const generation = pollGeneration;
+  const stale = () => ctx !== _ctx || generation !== pollGeneration || board !== selectedBoardAtom.get();
+  let dock = null;
   let timer;
   try {
-    const path = board ? `/live?board=${encodeURIComponent(board)}` : "/live";
+    let path = board ? `/live?board=${encodeURIComponent(board)}` : "/live";
+    if (wantsActiveBoards()) path += `${board ? "&" : "?"}active_boards=true`;
     const res = await Promise.race([
       ctx.rest(path, {timeoutMs: 12000}),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), 12500); }),
     ]);
-    if (ctx !== _ctx || board !== selectedBoardAtom.get()) return;
-    if (!res?.ok || !res.summary?.counts || !res.board || (board && res.board !== board)) {
-      throw new Error(res?.ok === false && res.board ? "board" : "backend");
+    if (stale()) return;
+    if (!res?.board || (board && res.board !== board)) throw new Error("backend");
+    if (wantsActiveBoards()) {
+      dock = activeBoardSnapshot(res);
+      if (Array.isArray(res.boards)) boardsAtom.set(res.boards);
+      dockSnapshotAtom.set(dock);
     }
-    const snapshot = applyThresholds(res);
+    if (!res.ok || !res.summary?.counts) throw new Error(res.ok === false ? "board" : "backend");
+    const {active_boards, partial, ...selected} = res;
+    const snapshot = applyThresholds(selected);
     if (!board) selectedBoardAtom.set(res.board);
     lastGoodAtom.set(Date.now() / 1000);
     liveDataAtom.set(snapshot);
@@ -440,7 +486,8 @@ async function pollLiveOnce() {
     emitTransitionAlerts(snapshot);
     syncDockedPane();
   } catch (e) {
-    if (ctx !== _ctx || board !== selectedBoardAtom.get()) return;
+    if (stale()) return;
+    if (!dock) dockSnapshotAtom.set(null);
     liveDataAtom.set(null);
     liveErrorAtom.set(e?.message === "board" ? "board" : "backend");
   } finally {
@@ -448,16 +495,18 @@ async function pollLiveOnce() {
     _pollInFlight = false;
     if (_pollAgain) {
       _pollAgain = false;
-      if (ctx === _ctx) pollLiveOnce();
+      if (_ctx) pollLiveOnce();
     }
   }
 }
 
 async function pollBoardsOnce() {
-  if (!_ctx) return;
+  if (!_ctx || wantsActiveBoards()) return;
+  const ctx = _ctx;
+  const generation = pollGeneration;
   try {
-    const res = await _ctx.rest("/boards");
-    if (res && Array.isArray(res.boards)) {
+    const res = await ctx.rest("/boards");
+    if (ctx === _ctx && generation === pollGeneration && Array.isArray(res?.boards)) {
       boardsAtom.set(res.boards);
     }
   } catch { /* noop */ }
@@ -467,20 +516,19 @@ function startSharedPolling() {
   stopSharedPolling();
   pollBoardsOnce();
   pollLiveOnce();
+  // A slow collection should skip a tick, not queue a back-to-back scan.
+  const tick = () => { if (!_pollInFlight) pollLiveOnce(); };
   if (_ctx && typeof _ctx.setInterval === "function") {
-    const disposer = _ctx.setInterval(() => {
-      pollLiveOnce();
-    }, 3500);
+    const disposer = _ctx.setInterval(tick, 3500);
     _pollDisposer = typeof disposer === "function" ? disposer : null;
   } else {
-    const id = setInterval(() => {
-      pollLiveOnce();
-    }, 3500);
+    const id = setInterval(tick, 3500);
     _pollDisposer = () => clearInterval(id);
   }
 }
 
 function stopSharedPolling() {
+  resetDockSnapshot();
   if (_pollDisposer) {
     try { _pollDisposer(); } catch { /* noop */ }
     _pollDisposer = null;
@@ -1430,8 +1478,14 @@ function DockedFlowCard({ flow }) {
 function RadarDockedPane() {
   const boards = useValue(boardsAtom);
   const selectedBoard = useValue(selectedBoardAtom);
-  const data = useValue(liveDataAtom);
-  const error = useValue(liveErrorAtom);
+  const pinned = useValue(dockModeAtom) === "always";
+  const allBoards = useValue(allBoardsAtom) && pinned;
+  const selected = useValue(liveDataAtom);
+  const dock = useValue(dockSnapshotAtom);
+  const data = allBoards ? dock : selected;
+  const liveError = useValue(liveErrorAtom);
+  const error = allBoards && dock ? null : liveError;
+  const incomplete = allBoards && (dock?.partial || dock?.ok === false);
   const showIdle = useValue(showIdleAtom);
   const expandedBlockId = useValue(expandedBlockAtom);
   const copiedId = useValue(copiedIdAtom);
@@ -1512,7 +1566,15 @@ function RadarDockedPane() {
         className: "flex items-center justify-between gap-1.5 flex-wrap",
         children: [
           jsx(DockModeSelector, { compact: true }),
-          boards.length > 1 && jsx("select", {
+          pinned && jsxs("label", {
+            className: "flex items-center gap-1 text-[11px] cursor-pointer",
+            children: [
+              jsx("input", {type: "checkbox", checked: allBoards,
+                onChange: e => setAllBoards(e.target.checked)}),
+              tx("All active boards", "Todos os quadros ativos"),
+            ],
+          }),
+          !allBoards && boards.length > 1 && jsx("select", {
                 "aria-label": tx("Board", "Quadro"),
             value: selectedBoard || (data && data.board) || "",
             onChange: (e) => {
@@ -1526,7 +1588,7 @@ function RadarDockedPane() {
         ],
       }),
 
-      data && jsxs("div", {
+      !allBoards && data && jsxs("div", {
         className: "flex flex-wrap gap-1 text-[10px]",
         children: [
           jsx("span", {children: state.label}),
@@ -1554,17 +1616,21 @@ function RadarDockedPane() {
       }),
 
       error && jsx(ConnectionNotice, {error}),
-      !error && (activeFlows.length > 0
-        ? jsxs("section", {
+      incomplete && jsx("div", {role: "status", className: "text-xs rounded border p-2", children:
+        dock.ok ? tx("Incomplete: some boards could not be read.", "Dados incompletos: alguns quadros não puderam ser lidos.")
+          : tx("All active boards unavailable. Check the server plugin version.",
+            "Visão de todos os quadros ativos indisponível. Confira a versão do plugin no servidor.")}),
+      !error && (!incomplete || activeFlows.length > 0) && (activeFlows.length > 0
+        ? (allBoards ? dock.groups : [data]).map(group => jsxs("section", {
           className: "flex flex-col gap-2",
           children: [
-            jsx("div", {
-              className: "text-[10px] font-semibold uppercase tracking-wider text-emerald-400",
-              children: `${tr("runningSection")} (${activeFlows.length})`,
+            jsx("h3", {
+              className: "text-[10px] font-semibold tracking-wider text-emerald-400 break-words",
+              children: `${allBoards ? group.board + " · " : ""}${tr("runningSection")} (${group.active_flows.length})`,
             }),
-            activeFlows.map((f) => jsx(DockedFlowCard, { flow: f }, `${f.profile}-${f.task_id}`)),
+            group.active_flows.map(flow => jsx(DockedFlowCard, {flow}, flow.task_id)),
           ],
-        })
+        }, group.board))
         : jsx("div", {
           className: "text-[11px] text-(--ui-text-tertiary,#9ca3af) rounded border border-(--ui-stroke-secondary,rgba(255,255,255,0.1)) bg-(--ui-surface-secondary,rgba(255,255,255,0.02)) px-2.5 py-3 text-center",
           children: data ? tr("noActive") : tr("loading"),
@@ -2510,6 +2576,8 @@ export default {
     } catch { /* noop */ }
     localeOverrideAtom.set(readStoredLocale(ctx));
     dockModeAtom.set(readStoredDockMode(ctx));
+    try { allBoardsAtom.set(ctx.storage?.get("allActiveBoards", false) === true); }
+    catch { allBoardsAtom.set(false); }
 
     const disposeBase = ctx.registerMany([
       {

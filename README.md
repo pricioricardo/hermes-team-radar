@@ -123,6 +123,10 @@ The Desktop UI polls the local gateway API through `ctx.rest` every 3.5 seconds 
 
 The mode is persisted per device in plugin storage. **A device with no stored dock mode starts in `Hidden`**; select `Auto` or `Pinned` from the pane, page, or command palette to change it. The title bar button toggles only the pane. The pane header has refresh, open-full-page, and close controls.
 
+In **Pinned** mode, check **All active boards** to group running workers by board in the right pane. The choice survives chat changes and reloads. New boards appear on the next refresh if they have running workers. Completed tasks and inactive boards are omitted. An incomplete result shows a warning rather than reporting no work. Uncheck the box to return to the selected board.
+
+This view uses the existing live poll (`GET /live?active_boards=true`) and requires the matching server plugin. Auto and Hidden skip cross-board collection. The page, history, status bar and alerts still follow the selected board.
+
 #### Status bar popover and details
 
 - The status chip reflects connectivity and health. On an outage it shows **Offline** and does not display stale readings.
