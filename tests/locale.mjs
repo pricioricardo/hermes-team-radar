@@ -292,7 +292,9 @@ function pinned(store, respond) {
   });
   const render = () => pane.render().type();
   const toggle = () => find(render(), n => n.type === 'input' && n.checked !== undefined);
-  return {env, calls, tick, render, toggle, dispose};
+  // These tests exercise responses; polling.mjs covers the pace.
+  const due = () => { run(env, '_ticksSincePoll = Infinity'); tick(); };
+  return {env, calls, tick: due, render, toggle, dispose};
 }
 
 const group = board => ({board, active_flows: [{profile: 'agent', task_id: 'same',

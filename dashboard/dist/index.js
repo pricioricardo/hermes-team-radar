@@ -13,8 +13,8 @@
       board: "Board", running: "Running", failure: "Unable to load data. Check the server connection.",
       states: { working: "Working", ready: "Ready", idle: "Idle", blocked: "Blocked" },
       title: "Team Radar",
-      updatedAt: function (t, auto) {
-        return "Updated at " + t + (auto ? " · auto (3s)" : " · paused");
+      updatedAt: function (t, seconds) {
+        return "Updated at " + t + (seconds ? " · auto (" + seconds + "s)" : " · paused");
       },
       loadingTelemetry: "Loading read-only telemetry...",
       currentSuffix: " (current)",
@@ -55,8 +55,8 @@
       title: "Team Radar",
       board: "Quadro", running: "Em execução", failure: "Não foi possível carregar os dados. Verifique a conexão com o servidor.",
       states: { working: "Em execução", ready: "Pronto", idle: "Ocioso", blocked: "Bloqueado" },
-      updatedAt: function (t, auto) {
-        return "Atualizado às " + t + (auto ? " · auto (3s)" : " · pausado");
+      updatedAt: function (t, seconds) {
+        return "Atualizado às " + t + (seconds ? " · auto (" + seconds + "s)" : " · pausado");
       },
       loadingTelemetry: "Carregando telemetria em modo somente leitura...",
       currentSuffix: " (atual)",
@@ -189,11 +189,22 @@
       fetchLive(board);
     }, [board, fetchLive]);
 
+    const liveCounts = (data && data.summary && data.summary.counts) || {};
+    const working = !data || Boolean(error) || (data.active_flows || []).length > 0 || liveCounts.running > 0;
+    const refreshSeconds = working ? 5 : 15;
+
     React.useEffect(function () {
       if (!autoRefresh) return undefined;
-      const id = setInterval(function () { fetchLive(board); }, 3000);
-      return function () { clearInterval(id); };
-    }, [autoRefresh, board, fetchLive]);
+      const refresh = function () {
+        if (document.visibilityState !== "hidden") fetchLive(board);
+      };
+      const id = setInterval(refresh, refreshSeconds * 1000);
+      document.addEventListener("visibilitychange", refresh);
+      return function () {
+        clearInterval(id);
+        document.removeEventListener("visibilitychange", refresh);
+      };
+    }, [autoRefresh, board, fetchLive, refreshSeconds]);
 
     const boards = (data && data.boards) || [];
     const summary = (data && data.summary) || { counts: {}, active_workers: 0, fallback_count: 0 };
@@ -208,7 +219,7 @@
           h("h1", { className: "tr-title" }, t.title),
           h("p", { className: "tr-sub" },
             data && data.collected_at
-              ? t.updatedAt(fmtTime(data.collected_at, locale), autoRefresh)
+              ? t.updatedAt(fmtTime(data.collected_at, locale), autoRefresh && refreshSeconds)
               : t.loadingTelemetry
           )
         ),

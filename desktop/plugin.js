@@ -456,6 +456,7 @@ async function pollLiveOnce() {
     return;
   }
   _pollInFlight = true;
+  _ticksSincePoll = 0;
   const ctx = _ctx;
   const board = selectedBoardAtom.get();
   const generation = pollGeneration;
@@ -512,19 +513,43 @@ async function pollBoardsOnce() {
   } catch { /* noop */ }
 }
 
+const POLL_TICK_MS = 5000;
+let _ticksSincePoll = 0;
+
+function windowHidden() {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+function pollTicks() {
+  const data = liveDataAtom.get();
+  const dock = wantsActiveBoards() ? dockSnapshotAtom.get() : null;
+  const running = Boolean(data?.active_flows?.length || data?.summary?.counts?.running || dock?.active_flows?.length);
+  // Without a complete reading, assume there is something to watch.
+  const idle = Boolean(data) && !running && !dock?.partial;
+  if (windowHidden()) return running ? 3 : 6;
+  return idle ? 3 : 1;
+}
+
 function startSharedPolling() {
   stopSharedPolling();
   pollBoardsOnce();
   pollLiveOnce();
   // A slow collection should skip a tick, not queue a back-to-back scan.
-  const tick = () => { if (!_pollInFlight) pollLiveOnce(); };
+  const tick = () => { if (++_ticksSincePoll >= pollTicks() && !_pollInFlight) pollLiveOnce(); };
+  const onReturn = () => { if (!windowHidden() && !_pollInFlight) pollLiveOnce(); };
+  let stopTimer;
   if (_ctx && typeof _ctx.setInterval === "function") {
-    const disposer = _ctx.setInterval(tick, 3500);
-    _pollDisposer = typeof disposer === "function" ? disposer : null;
+    stopTimer = _ctx.setInterval(tick, POLL_TICK_MS);
   } else {
-    const id = setInterval(tick, 3500);
-    _pollDisposer = () => clearInterval(id);
+    const id = setInterval(tick, POLL_TICK_MS);
+    stopTimer = () => clearInterval(id);
   }
+  const watch = typeof document !== "undefined" && typeof document.addEventListener === "function";
+  if (watch) document.addEventListener("visibilitychange", onReturn);
+  _pollDisposer = () => {
+    if (watch) document.removeEventListener("visibilitychange", onReturn);
+    if (typeof stopTimer === "function") stopTimer();
+  };
 }
 
 function stopSharedPolling() {
